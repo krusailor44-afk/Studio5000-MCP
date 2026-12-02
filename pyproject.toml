@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "studio5000-mcp"
-version = "0.2.0"
-description = "Model Context Protocol (MCP) server for live online and offline PLC logic engineering in Rockwell Studio 5000 Logix Designer"
+version = "0.3.0"
+description = "Enterprise Model Context Protocol (MCP) server for Rockwell Studio 5000 Logix Designer: live online PLC editing, offline .L5X/UDT/AOI generation, XSD & syntax validation, cross-reference search, Studio 5000 Help lookup, Tag CSV I/O mapping, and optional PDF drawing analysis"
 readme = "README.md"
 requires-python = ">=3.12"
 authors = [
@@ -18,12 +18,18 @@ dependencies = [
     "pywin32>=306",
 ]
 
+[project.optional-dependencies]
+pdf = ["PyMuPDF>=1.24.0"]
+
 [project.scripts]
 studio5000-mcp = "studio5000_live_mcp.server:main"
 studio5000-live-mcp = "studio5000_live_mcp.server:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+studio5000_live_mcp = ["schemas/*.xsd"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

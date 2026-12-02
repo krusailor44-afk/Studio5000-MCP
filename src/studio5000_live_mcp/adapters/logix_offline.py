@@ -14,12 +14,13 @@ Provides offline code generation, XML parsing, and NeutralText translation:
 import os
 import re
 import logging
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, Tuple
 import xml.etree.ElementTree as ET
 
 from .base import PLCAdapter, AdapterMode, UnsupportedOperationError, PLCAdapterError
 from ..l5x_builder import L5XBuilder, L5XValidationError
 from ..safety_validator import SafetyValidator
+from ..xref import build_xref, search_xref
 
 logger = logging.getLogger("studio5000_live_mcp.adapters.offline")
 
@@ -34,6 +35,9 @@ class LogixOfflineAdapter(PLCAdapter):
         self._l5x_path: Optional[str] = os.path.abspath(l5x_path) if l5x_path else None
         self._cached_tree: Optional[ET.ElementTree] = None
         self._cached_root: Optional[ET.Element] = None
+        self._cached_mtime_ns: Optional[int] = None
+        self._xref_cache: Dict[Tuple[str, int], Dict[str, List[Dict[str, Any]]]] = {}
+        self._external_root_cache: Dict[Tuple[str, int], ET.Element] = {}
         if self._l5x_path and os.path.exists(self._l5x_path):
             self._load_tree(self._l5x_path)
 
@@ -65,11 +69,88 @@ class LogixOfflineAdapter(PLCAdapter):
         try:
             self._cached_tree = ET.parse(path)
             self._cached_root = self._cached_tree.getroot()
+            self._cached_mtime_ns = os.stat(path).st_mtime_ns
         except ET.ParseError as e:
             raise PLCAdapterError(
                 f"Invalid XML syntax in L5X file '{path}': {e}",
                 remediation="Ensure file is an uncorrupted UTF-8 Rockwell Logix XML document."
             )
+
+    @staticmethod
+    def _get_description(elem: ET.Element) -> str:
+        """Extracts description from either Description attribute or <Description> child element."""
+        attr_desc = elem.attrib.get("Description")
+        if attr_desc:
+            return attr_desc.strip()
+        desc_elem = elem.find("Description")
+        if desc_elem is not None and desc_elem.text:
+            return desc_elem.text.strip()
+        return ""
+
+    def _resolve_root(self, file_path: Optional[str] = None) -> Tuple[ET.Element, str, int]:
+        """Resolves an L5X root Element with mtime-aware caching."""
+        target = file_path or self._l5x_path
+        if not target:
+            raise PLCAdapterError(
+                "No L5X file path specified and no active L5X project is loaded.",
+                remediation="Pass a valid file_path or call set_active_project first."
+            )
+        abs_path = os.path.abspath(target)
+        if not os.path.exists(abs_path):
+            raise PLCAdapterError(f"File not found: {abs_path}")
+
+        mtime_ns = os.stat(abs_path).st_mtime_ns
+        if self._l5x_path == abs_path and self._cached_root is not None and self._cached_mtime_ns == mtime_ns:
+            return self._cached_root, abs_path, mtime_ns
+
+        cache_key = (abs_path, mtime_ns)
+        if cache_key in self._external_root_cache:
+            return self._external_root_cache[cache_key], abs_path, mtime_ns
+
+        try:
+            root = ET.parse(abs_path).getroot()
+        except ET.ParseError as e:
+            raise PLCAdapterError(f"Invalid XML syntax in L5X file '{abs_path}': {e}")
+
+        if len(self._external_root_cache) >= 16:
+            self._external_root_cache.clear()
+        self._external_root_cache[cache_key] = root
+        return root, abs_path, mtime_ns
+
+    @staticmethod
+    def _extract_routine_body(routine_elem: ET.Element) -> Dict[str, Any]:
+        """Extracts RLL rungs or Structured Text (ST) lines from a <Routine> element."""
+        r_type = routine_elem.attrib.get("Type", "RLL").upper()
+        if r_type == "RLL":
+            rll_content = routine_elem.find("RLLContent")
+            rungs_data = []
+            if rll_content is not None:
+                for rung in rll_content.findall("Rung"):
+                    num = int(rung.attrib.get("Number", 0))
+                    rung_t = rung.attrib.get("Type", "N")
+                    comment = LogixOfflineAdapter._get_description(rung)
+                    if not comment:
+                        c_elem = rung.find("Comment")
+                        comment = c_elem.text.strip() if c_elem is not None and c_elem.text else ""
+                    text_elem = rung.find("Text")
+                    logic = text_elem.text.strip() if text_elem is not None and text_elem.text else ""
+                    rungs_data.append({
+                        "number": num,
+                        "type": rung_t,
+                        "comment": comment,
+                        "logic": logic,
+                    })
+            return {"type": "RLL", "rung_count": len(rungs_data), "rungs": rungs_data}
+        elif r_type == "ST":
+            st_content = routine_elem.find("STContent")
+            lines = []
+            if st_content is not None:
+                for line_elem in st_content.findall("Line"):
+                    lines.append(line_elem.text or "")
+            code = "\n".join(lines)
+            return {"type": "ST", "line_count": len(lines), "code": code}
+        else:
+            return {"type": r_type, "note": f"{r_type} detailed parsing is not yet supported."}
 
     # ==========================================
     # OFFLINE PARSING & INSPECTION
@@ -351,15 +432,13 @@ class LogixOfflineAdapter(PLCAdapter):
     # ==========================================
 
     def read_routine(self, program_name: str, routine_name: str) -> Dict[str, Any]:
-        """Extracts routine ladder logic from the loaded offline .L5X file."""
+        """Extracts routine logic (RLL rungs or Structured Text ST lines) from the loaded offline .L5X file."""
         if self._cached_root is None:
             raise PLCAdapterError("No offline .L5X project loaded. Call set_active_project first.")
 
-        # Find routine node
         xpath = f".//Program[@Name='{program_name}']//Routine[@Name='{routine_name}']"
         routine_elem = self._cached_root.find(xpath)
         if routine_elem is None:
-            # Try finding routine anywhere if program scope was generic
             routine_elem = self._cached_root.find(f".//Routine[@Name='{routine_name}']")
 
         if routine_elem is None:
@@ -368,32 +447,248 @@ class LogixOfflineAdapter(PLCAdapter):
                 remediation="Use parse_l5x to inspect available programs and routines in the file."
             )
 
-        rll_content = routine_elem.find("RLLContent")
-        rungs_data = []
-        if rll_content is not None:
-            for rung in rll_content.findall("Rung"):
-                num = int(rung.attrib.get("Number", 0))
-                r_type = rung.attrib.get("Type", "N")
-                comment_elem = rung.find("Comment")
-                comment = comment_elem.text.strip() if comment_elem is not None and comment_elem.text else ""
-                text_elem = rung.find("Text")
-                logic = text_elem.text.strip() if text_elem is not None and text_elem.text else ""
-                rungs_data.append({
-                    "number": num,
-                    "type": r_type,
-                    "comment": comment,
-                    "logic": logic
-                })
-
+        body = self._extract_routine_body(routine_elem)
         return {
             "source": "offline_l5x",
             "file": self._l5x_path,
             "program": program_name,
             "routine": routine_name,
-            "type": routine_elem.attrib.get("Type", "RLL"),
-            "rung_count": len(rungs_data),
-            "rungs": rungs_data
+            **body,
         }
+
+    def list_tags(
+        self,
+        scope: str = "",
+        data_type: str = "",
+        file_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Lists tags in the L5X file, optionally filtered by scope ('controller' or program name) and/or data_type."""
+        root, abs_path, _ = self._resolve_root(file_path)
+        tags_out: List[Dict[str, Any]] = []
+        norm_scope = scope.strip().lower()
+        norm_dtype = data_type.strip().lower()
+
+        def _collect(tag_elem: ET.Element, tag_scope: str) -> None:
+            dtype = tag_elem.attrib.get("DataType", "")
+            if norm_dtype and dtype.lower() != norm_dtype:
+                return
+            entry: Dict[str, Any] = {
+                "name": tag_elem.attrib.get("Name", ""),
+                "scope": tag_scope,
+                "data_type": dtype,
+                "tag_type": tag_elem.attrib.get("TagType", "Base"),
+                "external_access": tag_elem.attrib.get("ExternalAccess", "Read/Write"),
+            }
+            dims = tag_elem.attrib.get("Dimensions")
+            if dims and dims != "0":
+                entry["dimensions"] = dims
+            alias_for = tag_elem.attrib.get("AliasFor")
+            if alias_for:
+                entry["alias_for"] = alias_for
+            desc = self._get_description(tag_elem)
+            if desc:
+                entry["description"] = desc
+            tags_out.append(entry)
+
+        if not norm_scope or norm_scope == "controller":
+            for t in root.findall("./Controller/Tags/Tag"):
+                _collect(t, "Controller")
+
+        if norm_scope != "controller":
+            for prog in root.findall(".//Program"):
+                p_name = prog.attrib.get("Name", "")
+                if norm_scope and p_name.lower() != norm_scope:
+                    continue
+                for t in prog.findall("./Tags/Tag"):
+                    _collect(t, p_name)
+
+        return {
+            "status": "success",
+            "file_path": abs_path,
+            "scope_filter": scope or "all",
+            "data_type_filter": data_type or "all",
+            "tag_count": len(tags_out),
+            "tags": tags_out,
+        }
+
+    def get_udt(self, udt_name: str = "", file_path: Optional[str] = None) -> Dict[str, Any]:
+        """Lists UDT names or retrieves full member definitions (skipping Hidden='true' internal members)."""
+        root, abs_path, _ = self._resolve_root(file_path)
+        norm_name = udt_name.strip().lower()
+
+        udts_found: List[Dict[str, Any]] = []
+        for dt in root.findall(".//DataTypes/DataType"):
+            if dt.attrib.get("Family", "NoFamily") != "NoFamily":
+                continue
+            name = dt.attrib.get("Name", "")
+            if norm_name and name.lower() != norm_name:
+                continue
+
+            members: List[Dict[str, Any]] = []
+            for mem in dt.findall("./Members/Member"):
+                if mem.attrib.get("Hidden", "false").lower() == "true":
+                    continue
+                m_info: Dict[str, Any] = {
+                    "name": mem.attrib.get("Name", ""),
+                    "data_type": mem.attrib.get("DataType", ""),
+                    "radix": mem.attrib.get("Radix", "Decimal"),
+                }
+                dim = mem.attrib.get("Dimension")
+                if dim and dim != "0":
+                    m_info["dimension"] = dim
+                target = mem.attrib.get("Target")
+                if target:
+                    m_info["target"] = target
+                    m_info["bit_number"] = mem.attrib.get("BitNumber", "")
+                m_desc = self._get_description(mem)
+                if m_desc:
+                    m_info["description"] = m_desc
+                members.append(m_info)
+
+            udt_entry: Dict[str, Any] = {
+                "name": name,
+                "description": self._get_description(dt),
+                "member_count": len(members),
+                "members": members,
+            }
+            udts_found.append(udt_entry)
+
+        if norm_name and not udts_found:
+            raise PLCAdapterError(
+                f"UDT '{udt_name}' not found in '{abs_path}'.",
+                remediation="Call get_udt without udt_name to list all available User-Defined Types."
+            )
+
+        return {
+            "status": "success",
+            "file_path": abs_path,
+            "udt_count": len(udts_found),
+            "udts": udts_found,
+        }
+
+    def get_aoi(self, aoi_name: str = "", file_path: Optional[str] = None) -> Dict[str, Any]:
+        """Lists AOIs or retrieves full definition (parameters, local tags, and RLL/ST routines)."""
+        root, abs_path, _ = self._resolve_root(file_path)
+        norm_name = aoi_name.strip().lower()
+
+        aois_found: List[Dict[str, Any]] = []
+        for aoi in root.findall(".//AddOnInstructionDefinitions/AddOnInstructionDefinition"):
+            name = aoi.attrib.get("Name", "")
+            if norm_name and name.lower() != norm_name:
+                continue
+
+            if not norm_name:
+                aois_found.append({
+                    "name": name,
+                    "revision": aoi.attrib.get("Revision", ""),
+                    "vendor": aoi.attrib.get("Vendor", ""),
+                    "description": self._get_description(aoi),
+                })
+                continue
+
+            params = [
+                {
+                    "name": p.attrib.get("Name", ""),
+                    "data_type": p.attrib.get("DataType", ""),
+                    "usage": p.attrib.get("Usage", ""),
+                    "required": p.attrib.get("Required", "false").lower() == "true",
+                    "visible": p.attrib.get("Visible", "true").lower() == "true",
+                    "external_access": p.attrib.get("ExternalAccess", "Read/Write"),
+                    "description": self._get_description(p),
+                }
+                for p in aoi.findall("./Parameters/Parameter")
+            ]
+            local_tags = [
+                {
+                    "name": lt.attrib.get("Name", ""),
+                    "data_type": lt.attrib.get("DataType", ""),
+                    "external_access": lt.attrib.get("ExternalAccess", "None"),
+                    "description": self._get_description(lt),
+                }
+                for lt in aoi.findall("./LocalTags/LocalTag")
+            ]
+            routines = []
+            for rtn in aoi.findall("./Routines/Routine"):
+                routines.append({
+                    "name": rtn.attrib.get("Name", ""),
+                    **self._extract_routine_body(rtn),
+                })
+
+            aois_found.append({
+                "name": name,
+                "revision": aoi.attrib.get("Revision", ""),
+                "vendor": aoi.attrib.get("Vendor", ""),
+                "description": self._get_description(aoi),
+                "parameter_count": len(params),
+                "parameters": params,
+                "local_tag_count": len(local_tags),
+                "local_tags": local_tags,
+                "routines": routines,
+            })
+
+        if norm_name and not aois_found:
+            raise PLCAdapterError(
+                f"AOI '{aoi_name}' not found in '{abs_path}'.",
+                remediation="Call get_aoi without aoi_name to list available Add-On Instructions."
+            )
+
+        return {
+            "status": "success",
+            "file_path": abs_path,
+            "aoi_count": len(aois_found),
+            "aois": aois_found,
+        }
+
+    def list_modules(self, file_path: Optional[str] = None) -> Dict[str, Any]:
+        """Lists I/O hardware modules with catalog number, parent, slot address, and inhibited status."""
+        root, abs_path, _ = self._resolve_root(file_path)
+        modules_out: List[Dict[str, Any]] = []
+
+        for mod in root.findall(".//Modules/Module"):
+            slot = mod.attrib.get("Slot", "")
+            if not slot:
+                port = mod.find("./Ports/Port")
+                if port is not None:
+                    slot = port.attrib.get("Address", "")
+
+            entry: Dict[str, Any] = {
+                "name": mod.attrib.get("Name", ""),
+                "catalog_number": mod.attrib.get("CatalogNumber", ""),
+                "parent_module": mod.attrib.get("ParentModule", ""),
+                "slot": slot,
+                "inhibited": mod.attrib.get("Inhibited", "false").lower() == "true",
+            }
+            desc = self._get_description(mod)
+            if desc:
+                entry["description"] = desc
+            modules_out.append(entry)
+
+        return {
+            "status": "success",
+            "file_path": abs_path,
+            "module_count": len(modules_out),
+            "modules": modules_out,
+        }
+
+    def search_logic(
+        self,
+        pattern: str,
+        file_path: Optional[str] = None,
+        max_results: int = 100,
+    ) -> Dict[str, Any]:
+        """Searches the cached cross-reference index for symbols matching `pattern` across all RLL/ST routines."""
+        root, abs_path, mtime_ns = self._resolve_root(file_path)
+        cache_key = (abs_path, mtime_ns)
+
+        if cache_key not in self._xref_cache:
+            if len(self._xref_cache) >= 16:
+                self._xref_cache.clear()
+            self._xref_cache[cache_key] = build_xref(root)
+
+        res = search_xref(self._xref_cache[cache_key], pattern=pattern, max_results=max_results)
+        res["status"] = "success"
+        res["file_path"] = abs_path
+        return res
 
     def read_tag(self, tag_name: str, program_name: Optional[str] = None) -> Dict[str, Any]:
         """Extracts tag definition and initial data from the loaded offline .L5X file."""

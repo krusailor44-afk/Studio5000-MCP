@@ -376,7 +376,93 @@ class L5XBuilder:
         return xml_content
 
     @staticmethod
-    def validate_l5x(xml_content: str) -> Dict[str, Any]:
+    def build_udt_envelope(
+        controller_name: str,
+        udt_name: str,
+        members: List[Dict[str, Any]],
+        description: str = "",
+        software_revision: str = "38.00",
+    ) -> str:
+        """
+        Builds a schema-compliant User-Defined DataType (.L5X) export envelope.
+        Supports standard members and BIT overlay members (`target` + `bit_number`)
+        following LogixLibraries / Rockwell Studio 5000 conventions.
+        """
+        export_date = datetime.now().strftime("%a %b %d %H:%M:%S %Y")
+        desc_block = f"\n<Description><![CDATA[{description}]]></Description>" if description else ""
+
+        member_xml_list = []
+        for mem in members:
+            m_name = mem["name"]
+            m_type = mem.get("type", "DINT")
+            m_dim = str(mem.get("dimension", "0"))
+            m_radix = mem.get("radix", "Float" if m_type in ("REAL", "LREAL") else "Decimal")
+            m_hidden = "true" if mem.get("hidden", False) else "false"
+            m_access = mem.get("access", "Read/Write")
+            m_desc = mem.get("description", "")
+
+            overlay_attrs = ""
+            if mem.get("target") is not None:
+                bit_num = mem.get("bit_number", 0)
+                overlay_attrs = f' Target="{mem["target"]}" BitNumber="{bit_num}"'
+
+            m_desc_elem = f"\n<Description><![CDATA[{m_desc}]]></Description>" if m_desc else ""
+            member_xml_list.append(
+                f'<Member Name="{m_name}" DataType="{m_type}" Dimension="{m_dim}" '
+                f'Radix="{m_radix}" Hidden="{m_hidden}"{overlay_attrs} ExternalAccess="{m_access}">'
+                f'{m_desc_elem}\n</Member>'
+            )
+
+        members_block = "\n".join(member_xml_list)
+
+        xml_content = f"""<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<RSLogix5000Content SchemaRevision="1.0" SoftwareRevision="{software_revision}" TargetName="{udt_name}" TargetType="DataType" ContainsContext="true" ExportDate="{export_date}" ExportOptions="References NoRawData L5KData DecoratedData Context Dependencies ForceProtectedEncoding AllProjDocTrans">
+<Controller Use="Context" Name="{controller_name}">
+<DataTypes Use="Context">
+<DataType Use="Target" Name="{udt_name}" Family="NoFamily" Class="User">{desc_block}
+<Members>
+{members_block}
+</Members>
+</DataType>
+</DataTypes>
+</Controller>
+</RSLogix5000Content>
+"""
+        L5XBuilder.validate_l5x(xml_content)
+        return xml_content
+
+    @staticmethod
+    def validate_xsd(xml_content: str) -> Dict[str, Any]:
+        """
+        Validates an L5X XML string against the bundled Rockwell RSLogix5000_V35.xsd schema.
+        Note: Full-controller XSDs enforce strict <Controller> child ordering, so partial
+        exports (ContainsContext="true") may report sequence warnings even when valid for import.
+        """
+        xsd_path = os.path.join(os.path.dirname(__file__), "schemas", "RSLogix5000_V35.xsd")
+        if not os.path.exists(xsd_path):
+            return {"xsd_checked": False, "xsd_valid": None, "xsd_errors": ["Bundled XSD schema not found."]}
+
+        try:
+            from lxml import etree
+        except ImportError:
+            return {"xsd_checked": False, "xsd_valid": None, "xsd_errors": ["lxml is not installed."]}
+
+        try:
+            xsd_doc = etree.parse(xsd_path)
+            schema = etree.XMLSchema(xsd_doc)
+            doc = etree.fromstring(xml_content.encode("utf-8"))
+            is_valid = schema.validate(doc)
+            errors = [f"Line {e.line}: {e.message}" for e in list(schema.error_log)[:20]]
+            return {
+                "xsd_checked": True,
+                "xsd_valid": is_valid,
+                "xsd_errors": errors
+            }
+        except Exception as e:
+            return {"xsd_checked": True, "xsd_valid": False, "xsd_errors": [str(e)]}
+
+    @staticmethod
+    def validate_l5x(xml_content: str, check_xsd: bool = False) -> Dict[str, Any]:
         """
         Validates an L5X XML string against Rockwell Studio 5000 import requirements.
         
@@ -452,7 +538,7 @@ class L5XBuilder:
                             f"Studio 5000 v36+ requires modern IEC mnemonic '{modern}'."
                         )
 
-        return {
+        result = {
             "valid": True,
             "target_type": target_type,
             "target_name": target_name,
@@ -461,6 +547,9 @@ class L5XBuilder:
             "rungs_validated": rungs_validated,
             "warnings": warnings
         }
+        if check_xsd:
+            result["xsd"] = L5XBuilder.validate_xsd(xml_content)
+        return result
 
     @staticmethod
     def save_l5x_file(file_path: str, xml_content: str) -> Dict[str, Any]:

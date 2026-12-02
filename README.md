@@ -79,10 +79,12 @@ stateDiagram-v2
     Assembled --> Standby: Logic Active in Non-Volatile Memory
 ```
 
-### 🟠 2. Offline Code Generation & L5X Synthesis (Module B)
-* **`parse_l5x`**: Ingests offline `.L5X` XML exports and extracts metadata, hardware modules, user-defined types (UDTs), controller tags, programs, and routines.
+### 🟠 2. Offline Engineering, Cross-Reference & Code Synthesis (Module B)
+* **`parse_l5x`, `list_tags`, `get_udt`, `get_aoi`, `list_modules`**: Granular offline `.L5X` inspection across Controller & Program scopes, hardware slots, UDTs (skipping hidden internal members), and both **RLL** and **Structured Text (ST)** routines.
+* **`search_logic`**: Fast cross-reference engine indexing every tag and dotted member across Programs and AOIs (both RLL and ST).
 * **`translate_to_neutral_text`**: Strips verbose XML wrappers into concise Logix NeutralText syntax (e.g., `XIC(Run) LT(PV, SP) OTE(Motor);`), **reducing LLM context window consumption by 85–92%**.
-* **`generate_l5x_import` & `build_aoi_l5x`**: Generates 100% compliant `.L5X` import fragments for Add-On Instructions (AOIs) and routines.
+* **`generate_l5x_import`, `build_aoi_l5x`, `build_udt_l5x`**: Generates 100% schema-compliant `.L5X` import fragments for Routines, AOIs, and UDTs (including `BIT` overlay structures).
+* **Engineering Intelligence**: Local Studio 5000 HTML Help lookup (`search_instruction_help`, `get_instruction_help`), Tag CSV rack/slot I/O mapping (`parse_tag_csv`), advisory Rockwell V35 XSD validation, and optional AutoCAD/P&ID PDF equipment tag extraction (`parse_pdf_drawing`).
 
 ### 🛡️ 3. Unbypassable Industrial Safety Gates
 * **Safety Tag Blacklist**: Writes or edits to tags beginning with `Safety_` (e.g. `Safety_Estop_PB`, `Safety_Door_Interlock`) are **hard-blocked** with a `PROHIBITED_SAFETY_TAG` exception.
@@ -125,21 +127,30 @@ Studio5000-MCP/
 ├── src/
 │   └── studio5000_live_mcp/
 │       ├── __init__.py                # Package exports
-│       ├── server.py                  # FastMCP transport & exception shields
+│       ├── server.py                  # FastMCP transport (stdio/sse/http) & exception shields
 │       ├── sdk_client.py              # Rockwell Logix Designer SDK client wrapper
 │       ├── safety_validator.py        # Safety gates & mnemonic validator
-│       ├── l5x_builder.py             # Rockwell L5X envelope builder & validator
+│       ├── l5x_builder.py             # Rockwell L5X/UDT/AOI builder & XSD/syntax validator
+│       ├── xref.py                    # Offline RLL & ST cross-reference search engine
+│       ├── help_index.py              # Zero-dependency local Studio 5000 Help indexer
+│       ├── csv_analyzer.py            # Studio 5000 Tag CSV & rack/slot I/O analyzer
+│       ├── pdf_analyzer.py            # Optional PyMuPDF engineering drawing tag extractor
 │       ├── win32_lifecycle.py         # Win32 WM_COMMAND driver (test/untest/assemble)
+│       ├── schemas/
+│       │   └── RSLogix5000_V35.xsd    # Bundled Rockwell L5X XML Schema
 │       └── adapters/
 │           ├── __init__.py
 │           ├── base.py                # Abstract PLCAdapter interface
 │           ├── logix_online.py        # Online Logix SDK & Win32 adapter
-│           ├── logix_offline.py       # Offline .L5X parser & NeutralText engine
+│           ├── logix_offline.py       # Offline .L5X parser, xref & NeutralText engine
 │           └── router.py              # State manager & dynamic adapter router
 └── tests/                             # Comprehensive Unit Test Suite
     ├── test_safety_gates.py           # Safety gate lockout & safeguard tests
     ├── test_l5x_builder.py            # L5X schema, IEC mnemonics & Error 12740-0 tests
     ├── test_offline_adapter.py        # Offline parsing & NeutralText translation tests
+    ├── test_phase1_offline_and_xref.py# Granular offline, ST, xref & XSD tests
+    ├── test_phase2_intelligence.py    # Studio 5000 Help, Tag CSV & UDT overlay tests
+    ├── test_phase3_pdf_and_docs.py    # Optional PDF drawing analyzer tests
     └── test_adapter_router.py         # Router state transitions & error handling tests
 ```
 
@@ -166,12 +177,23 @@ python -m venv .venv
 # Install dependencies
 pip install -r requirements.txt
 pip install -e .
+
+# Optional: install PyMuPDF for PDF technical drawing tag extraction
+pip install -e ".[pdf]"
 ```
 
 ### 3. Verify Test Suite
 ```powershell
 pytest tests/ -v
-# Output: 37 passed in 0.69s
+```
+
+### 4. Transport Modes (`stdio`, `sse`, `streamable-http`)
+```powershell
+# Default stdio transport
+python -m studio5000_live_mcp.server --project-path C:\Projects\Plant.L5X
+
+# SSE network transport
+python -m studio5000_live_mcp.server --transport sse --host 127.0.0.1 --port 8080
 ```
 
 ---
@@ -220,7 +242,17 @@ Configure via your IDE's MCP settings:
 | **`translate_to_neutral_text`** | Offline | Converts XML rungs to compact NeutralText (saves up to 92% tokens). |
 | **`generate_l5x_import`** | Offline | Packages NeutralText into a strictly formatted `.L5X` for Studio 5000 import. |
 | **`build_aoi_l5x`** | Offline | Generates an Add-On Instruction `.L5X` file adhering 100% to Rockwell import schema. |
-| **`validate_l5x_file`** | Offline | Validates `.L5X` files against Rockwell schema and checks for legacy comparison mnemonics. |
+| **`build_udt_l5x`** | Offline | Generates a User-Defined DataType `.L5X` file supporting `BIT` overlay members. |
+| **`validate_l5x_file`** | Offline | Validates `.L5X` syntax, `Use="Target"`, IEC mnemonics, and optional V35 XSD schema. |
+| **`list_tags`** | Offline | Lists tags filtered by scope (`controller` or program) and/or `data_type`. |
+| **`get_udt`** | Offline | Lists UDTs or returns full member definitions (skipping hidden internal members). |
+| **`get_aoi`** | Offline | Lists AOIs or returns full parameters, local tags, and RLL/ST routines. |
+| **`list_modules`** | Offline | Lists hardware I/O modules with catalog numbers, slots, and inhibited status. |
+| **`search_logic`** | Offline | Cross-reference search across all RLL and Structured Text (ST) routines. |
+| **`search_instruction_help`** | Docs | Searches local Studio 5000 HTML Help topics and instruction mnemonics. |
+| **`get_instruction_help`** | Docs | Extracts clean plain-text documentation for a Studio 5000 instruction/topic. |
+| **`parse_tag_csv`** | CSV | Categorizes Studio 5000 Tag CSV exports and maps physical rack/slot I/O usage. |
+| **`parse_pdf_drawing`** | PDF *(Opt.)* | Extracts equipment tags (`M001`, `VFD01`, `CV-001`) and classifies CAD/P&ID PDF pages. |
 
 ---
 

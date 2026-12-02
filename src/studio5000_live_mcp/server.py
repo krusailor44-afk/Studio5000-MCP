@@ -40,16 +40,22 @@ from .adapters import (
 )
 from .safety_validator import SafetyGateViolation
 from .l5x_builder import L5XBuilder, L5XValidationError
+from .help_index import Studio5000HelpIndex
+from .csv_analyzer import analyze_tag_csv
+from .pdf_analyzer import parse_pdf_drawing as _parse_pdf_drawing
 
-# Initialize Global Router and FastMCP Server
+# Initialize Global Router, Help Index, and FastMCP Server
 router = AdapterRouter()
+help_index = Studio5000HelpIndex()
 
 mcp = FastMCP(
     name="Studio 5000 Logix Assistant",
     instructions=(
         "Industrial Automation MCP server for Rockwell Studio 5000 Logix Designer. "
-        "Supports both live online PLC editing via Logix SDK / Win32 automation and offline "
-        ".L5X XML code generation, translation, and validation with strict industrial safety gates."
+        "Supports live online PLC editing via Logix SDK / Win32 automation, offline .L5X/.UDT/.AOI "
+        "generation, NeutralText translation, RLL/ST cross-reference search, advisory V35 XSD validation, "
+        "local Studio 5000 Help lookup, Tag CSV I/O mapping, and optional PDF engineering drawing tag extraction, "
+        "all protected by hardcoded industrial safety gates."
     )
 )
 
@@ -386,20 +392,232 @@ def build_aoi_l5x(
 
 @mcp.tool()
 @shield_mcp_tool
-def validate_l5x_file(file_path: str) -> Dict[str, Any]:
+def validate_l5x_file(file_path: str, check_xsd: bool = False) -> Dict[str, Any]:
     """
     Validates a Rockwell Studio 5000 .L5X file against Rockwell schema requirements before import.
     Verifies Use='Target', root TargetType matching, and RLL ladder logic branch/syntax integrity.
 
     Args:
         file_path: Absolute or relative path to the .L5X file to inspect.
+        check_xsd: If True, also runs advisory validation against bundled RSLogix5000_V35.xsd.
     """
     if not os.path.exists(file_path):
         return {"valid": False, "error": f"File does not exist: {file_path}"}
 
     with open(file_path, "r", encoding="utf-8") as f:
         content = f.read()
-    return L5XBuilder.validate_l5x(content)
+    return L5XBuilder.validate_l5x(content, check_xsd=check_xsd)
+
+
+# ==========================================
+# GRANULAR OFFLINE INSPECTION & XREF SEARCH
+# ==========================================
+
+@mcp.tool()
+@shield_mcp_tool
+def list_tags(scope: str = "", data_type: str = "", file_path: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Lists tags in an .L5X project, optionally filtered by scope ('controller' or program name)
+    and/or data_type (e.g. 'BOOL', 'DINT', 'REAL', 'TIMER').
+
+    Args:
+        scope: Optional scope filter ('controller' or exact program name).
+        data_type: Optional data type filter.
+        file_path: Optional path to an .L5X file (defaults to active project).
+    """
+    return router.offline_adapter.list_tags(scope=scope, data_type=data_type, file_path=file_path)
+
+
+@mcp.tool()
+@shield_mcp_tool
+def get_udt(udt_name: str = "", file_path: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Lists User-Defined Types (UDTs) or retrieves full member definitions (excluding hidden internal members).
+
+    Args:
+        udt_name: Optional UDT name. Omit to list all UDTs in the project.
+        file_path: Optional path to an .L5X file (defaults to active project).
+    """
+    return router.offline_adapter.get_udt(udt_name=udt_name, file_path=file_path)
+
+
+@mcp.tool()
+@shield_mcp_tool
+def get_aoi(aoi_name: str = "", file_path: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Lists Add-On Instructions (AOIs) or retrieves a full AOI definition (parameters, local tags, RLL/ST routines).
+
+    Args:
+        aoi_name: Optional AOI name. Omit to list all AOIs in the project.
+        file_path: Optional path to an .L5X file (defaults to active project).
+    """
+    return router.offline_adapter.get_aoi(aoi_name=aoi_name, file_path=file_path)
+
+
+@mcp.tool()
+@shield_mcp_tool
+def list_modules(file_path: Optional[str] = None) -> Dict[str, Any]:
+    """
+    Lists I/O hardware modules in an .L5X project with catalog numbers, parent modules, slot addresses, and inhibited status.
+
+    Args:
+        file_path: Optional path to an .L5X file (defaults to active project).
+    """
+    return router.offline_adapter.list_modules(file_path=file_path)
+
+
+@mcp.tool()
+@shield_mcp_tool
+def search_logic(pattern: str, file_path: Optional[str] = None, max_results: int = 100) -> Dict[str, Any]:
+    """
+    Cross-reference search across all RLL and Structured Text (ST) routines (Programs and AOIs).
+    Finds every rung or line referencing tags/symbols matching the regex or substring pattern.
+
+    Args:
+        pattern: Case-insensitive regex or literal symbol substring (e.g. 'Motor_1', 'VFD.*Fault').
+        file_path: Optional path to an .L5X file (defaults to active project).
+        max_results: Maximum number of matching symbols to return (default 100).
+    """
+    return router.offline_adapter.search_logic(pattern=pattern, file_path=file_path, max_results=max_results)
+
+
+# ==========================================
+# ENGINEERING INTELLIGENCE (Help, CSV, UDT)
+# ==========================================
+
+@mcp.tool()
+@shield_mcp_tool
+def search_instruction_help(
+    query: str,
+    category: str = "",
+    max_results: int = 15,
+    doc_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Searches local Studio 5000 HTML Help topics and instruction documentation (v34-v39)
+    without requiring ML/vector dependencies.
+
+    Args:
+        query: Instruction mnemonic or topic keyword (e.g. 'TON', 'LT', 'PID', 'ALMA').
+        category: Optional help category filter (e.g. 'bit', 'compare', 'timer').
+        max_results: Maximum number of matching topics to return (default 15).
+        doc_root: Optional override path to the Studio 5000 rs5000 Help folder.
+    """
+    idx = Studio5000HelpIndex(doc_root=doc_root) if doc_root else help_index
+    return idx.search(query=query, category=category, max_results=max_results)
+
+
+@mcp.tool()
+@shield_mcp_tool
+def get_instruction_help(
+    topic: str,
+    max_chars: int = 6000,
+    doc_root: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Retrieves the full plain-text documentation for a Studio 5000 Help topic or instruction.
+
+    Args:
+        topic: Instruction mnemonic/title (e.g. 'TON') or relative path from search_instruction_help.
+        max_chars: Maximum characters of extracted text to return (default 6000).
+        doc_root: Optional override path to the Studio 5000 rs5000 Help folder.
+    """
+    idx = Studio5000HelpIndex(doc_root=doc_root) if doc_root else help_index
+    return idx.get_topic(rel_path_or_query=topic, max_chars=max_chars)
+
+
+@mcp.tool()
+@shield_mcp_tool
+def parse_tag_csv(
+    csv_path: str,
+    category_filter: str = "",
+    scope_filter: str = "",
+    max_tags: int = 100,
+) -> Dict[str, Any]:
+    """
+    Parses a Studio 5000 Tag CSV export, categorizing tags (Safety, Motor_VFD, Valve,
+    Flow_Meter, Analog_IO, Digital_IO, Timer_Counter) and mapping physical rack/slot I/O usage.
+
+    Args:
+        csv_path: Path to the Studio 5000 exported .CSV tag file.
+        category_filter: Optional category filter (e.g. 'Safety', 'Motor_VFD').
+        scope_filter: Optional scope filter ('Controller' or program name).
+        max_tags: Maximum number of tag entries to return (default 100).
+    """
+    return analyze_tag_csv(
+        csv_path=csv_path,
+        category_filter=category_filter,
+        scope_filter=scope_filter,
+        max_tags=max_tags,
+    )
+
+
+@mcp.tool()
+@shield_mcp_tool
+def build_udt_l5x(
+    controller_name: str,
+    udt_name: str,
+    members: List[Dict[str, Any]],
+    description: str = "",
+    software_revision: str = "38.00",
+    output_path: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Builds a schema-compliant User-Defined DataType (.L5X) import file with Use='Target',
+    supporting standard members and BIT overlay members (target + bit_number).
+
+    Args:
+        controller_name: Target controller name.
+        udt_name: Name of the UDT (e.g. 'UDT_VFD_STATUS').
+        members: List of member dicts (name, type, dimension, radix, hidden, access, target, bit_number, description).
+        description: Optional UDT description.
+        software_revision: Studio 5000 software revision (default '38.00').
+        output_path: Optional path to save the .L5X file to disk.
+    """
+    xml_content = L5XBuilder.build_udt_envelope(
+        controller_name=controller_name,
+        udt_name=udt_name,
+        members=members,
+        description=description,
+        software_revision=software_revision,
+    )
+    if output_path:
+        res = L5XBuilder.save_l5x_file(output_path, xml_content)
+        res["status"] = "success"
+        return res
+    return {
+        "status": "success",
+        "target_type": "DataType",
+        "target_name": udt_name,
+        "xml_content": xml_content,
+    }
+
+
+@mcp.tool()
+@shield_mcp_tool
+def parse_pdf_drawing(
+    pdf_path: str,
+    equipment_filter: str = "",
+    max_pages: int = 50,
+    snippet_chars: int = 400,
+) -> Dict[str, Any]:
+    """
+    Extracts industrial equipment tags (e.g. M001, VFD01, CV-001, LT-101) and classifies
+    engineering drawing pages (electrical, pid, logic, layout) from AutoCAD/P&ID PDF files.
+    Requires optional dependency PyMuPDF (`pip install -e ".[pdf]"`).
+
+    Args:
+        pdf_path: Path to the technical drawing PDF file.
+        equipment_filter: Optional tag or keyword filter to return only matching pages.
+        max_pages: Maximum number of pages to scan (default 50).
+        snippet_chars: Maximum snippet characters per matched page (default 400).
+    """
+    return _parse_pdf_drawing(
+        pdf_path=pdf_path,
+        equipment_filter=equipment_filter,
+        max_pages=max_pages,
+        snippet_chars=snippet_chars,
+    )
 
 
 # ==========================================
@@ -407,20 +625,34 @@ def validate_l5x_file(file_path: str) -> Dict[str, Any]:
 # ==========================================
 
 def main():
-    """Server entrypoint supporting both CLI argument parsing and FastMCP execution."""
+    """Server entrypoint supporting CLI argument parsing and stdio/sse/streamable-http transports."""
     parser = argparse.ArgumentParser(description="Studio 5000 Live & Offline MCP Server")
     parser.add_argument("--project-path", help="Initial path to active .ACD or .L5X project file")
     parser.add_argument("--acd-path", help="Alias for --project-path targeting an .ACD file")
     parser.add_argument("--l5x-path", help="Alias for --project-path targeting an .L5X file")
+    parser.add_argument(
+        "--transport",
+        choices=["stdio", "sse", "streamable-http"],
+        default="stdio",
+        help="MCP transport protocol (default: stdio)",
+    )
+    parser.add_argument("--host", default="127.0.0.1", help="Host for SSE/HTTP transport (default: 127.0.0.1)")
+    parser.add_argument("--port", type=int, default=8080, help="Port for SSE/HTTP transport (default: 8080)")
     args, unknown = parser.parse_known_args()
 
     init_path = args.project_path or args.acd_path or args.l5x_path
     if init_path:
         router.set_active_project(init_path)
 
-    # Launch FastMCP Server over stdio
-    logger.info("Starting Studio 5000 MCP Server over stdio transport...")
-    mcp.run()
+    if args.transport != "stdio" and hasattr(mcp, "settings"):
+        mcp.settings.host = args.host
+        mcp.settings.port = args.port
+
+    logger.info(f"Starting Studio 5000 MCP Server over {args.transport} transport...")
+    if args.transport == "stdio":
+        mcp.run()
+    else:
+        mcp.run(transport=args.transport)
 
 
 if __name__ == "__main__":
