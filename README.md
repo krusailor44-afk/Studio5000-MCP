@@ -1,4 +1,4 @@
-# Studio5000-MCP Server
+# Studio5000-MCP: PLC MCP Server for Rockwell Automation Studio 5000 Logix Designer
 
 [![CI](https://github.com/krusailor44-afk/Studio5000-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/krusailor44-afk/Studio5000-MCP/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
@@ -6,19 +6,25 @@
 [![Protocol: Model Context Protocol](https://img.shields.io/badge/MCP-FastMCP-purple.svg)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-An enterprise-grade **Model Context Protocol (MCP)** server that seamlessly connects AI coding assistants (Claude Desktop, Cursor, Antigravity, Cline) with **Rockwell Automation Allen-Bradley ControlLogix & CompactLogix PLCs**.
+Studio5000-MCP is a **Model Context Protocol (MCP)** server that connects MCP-compatible AI assistants (such as Claude Desktop, Cursor, Antigravity, and Cline) to **Rockwell Automation Studio 5000 Logix Designer** workflows for **Allen-Bradley ControlLogix and CompactLogix PLCs**. It supports both live online tag and ladder logic operations over the Logix Designer SDK and offline `.L5X` inspection, cross-referencing, and code generation without requiring a live controller.
 
-Engineered for industrial automation and systems integration, this server provides a **Modular Adapter Architecture** supporting both:
-1. **Live Online Edits** via the official Rockwell Logix Designer Python SDK and Win32 lifecycle drivers.
-2. **Offline Code Generation & LLM Token Optimization** via strict Rockwell `.L5X` schema synthesis and bidirectional NeutralText translation.
+*(Independent open-source project; not affiliated with or endorsed by Rockwell Automation.)*
+
+## What You Can Do With Studio5000-MCP
+
+* **Read Live PLC Tags and Run Gated Online Ladder Edits:** Inspect live tag values and Relay Ladder Logic (`RLL`) routines, stage pending rung changes (`propose_edit` via `AcceptEdits`), toggle Test Mode (`test_edits` / `untest_edits`) to verify behavior without overwriting original rungs, and commit to controller memory (`assemble_edits`) only when an explicit `confirmed=True` flag is passed.
+* **Inspect Offline `.L5X` Projects and Cross-Reference Tag Usage:** List tags by controller or program scope, inspect hardware I/O modules and slots, read both `RLL` and Structured Text (`ST`) routines, and run `search_logic` to locate every rung or line referencing a tag or member across programs and Add-On Instructions (AOIs).
+* **Generate and Validate `.L5X` Imports for Routines, AOIs, and UDTs:** Build ready-to-import `.L5X` files for routines, AOIs, and user-defined types (UDTs, including `BIT` overlay structures) with pre-import checks for `Use="Target"` (Error 25134-80044178), parallel branch syntax (Error 12740-0), Studio 5000 v36+ IEC comparison mnemonics (`LT`, `GT`, `LE`, `GE`, `EQ`, `NE`), and advisory `RSLogix5000_V35.xsd` schema validation.
+* **Convert Verbose `.L5X` XML to Compact Logix NeutralText:** Translate XML ladder rungs into readable Logix NeutralText (`XIC(Run) LT(PV, SP) OTE(Motor);`) so AI assistants can review and reason over large routines without wasting context window space, and look up local Studio 5000 HTML Help topics (`search_instruction_help`, `get_instruction_help`) directly from an installed Help directory.
+* **Enforce Code-Level Tag Guardrails and Analyze Exports:** Block online edits targeting tags with a `Safety_` prefix, alias tags, consumed tags, `ExternalAccess="None"` tags, non-RLL routines, or AOI calls; categorize Studio 5000 Tag `.CSV` exports by rack/slot I/O; and optionally extract equipment tags (`M001`, `VFD01`, `CV-001`) from CAD/P&ID PDFs when `PyMuPDF` is installed.
 
 ---
 
 ## Why This Matters
 
-Interacting with programmable logic controllers in live plants carries zero margin for error. Standard LLMs frequently hallucinate invalid ladder syntax (such as malformed single-leg branches causing Studio 5000 Error 12740-0, obsolete comparison mnemonics on v38, or missing XML target headers). 
+Interacting with programmable logic controllers in live plants requires strict discipline around syntax, tag scope, and controller state. Standard LLMs frequently hallucinate invalid ladder syntax (such as malformed single-leg branches causing Studio 5000 Error 12740-0, obsolete comparison mnemonics on v36+, or missing XML target headers). 
 
-**Studio 5000 Live MCP** solves this by establishing an authoritative, schema-enforced, and safety-gated bridge:
+**Studio5000-MCP** addresses this by establishing a schema-enforced and safety-gated bridge:
 
 ```mermaid
 flowchart LR
