@@ -26,40 +26,7 @@ Interacting with programmable logic controllers in live plants requires strict d
 
 **Studio5000-MCP** addresses this by establishing a schema-enforced and safety-gated bridge:
 
-```mermaid
-flowchart LR
-    subgraph AI["AI Agents & IDEs"]
-        Agent["Claude Desktop / Cursor / Antigravity"]
-    end
-
-    subgraph MCP["MCP Server Core"]
-        FastMCP["FastMCP stdio Transport"]
-        Router{"Adapter Router"}
-        Safety["Hardcoded Safety Gates"]
-        L5XVal["L5X Schema & Syntax Validator"]
-    end
-
-    subgraph Adapters["Modular Adapters"]
-        Online["LogixOnlineAdapter\n(Logix Designer SDK + Win32)"]
-        Offline["LogixOfflineAdapter\n(XML Parsing + NeutralText)"]
-    end
-
-    subgraph Rockwell["Rockwell Ecosystem"]
-        PLC[("Physical / Emulated PLC\nControlLogix / CompactLogix")]
-        Studio["Studio 5000 Logix Designer\n(v30 - v38.11)"]
-        Files[(".L5X Exports & .ACD Projects")]
-    end
-
-    Agent <--> FastMCP
-    FastMCP --> Router
-    Router --> Safety
-    Safety --> L5XVal
-    L5XVal --> Online
-    L5XVal --> Offline
-    Online <--> PLC
-    Online <--> Studio
-    Offline <--> Files
-```
+![Studio5000-MCP architecture showing an MCP server with an online Studio 5000 and PLC path and an offline L5X file path.](docs/studio5000-architecture.svg)
 
 ---
 

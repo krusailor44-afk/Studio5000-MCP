@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 600" role="img" aria-labelledby="studio5000-architecture-title studio5000-architecture-desc" id="studio5000-architecture-root">
+  <title id="studio5000-architecture-title">Studio5000-MCP architecture</title>
+  <desc id="studio5000-architecture-desc">MCP clients connect to a FastMCP server that routes active ACD projects to the online adapter for Studio 5000 and controller access, and L5X or XML exports to the offline adapter for inspection and validation.</desc>
+  <defs>
+      <style>#studio5000-architecture-root .name { font: 700 20px system-ui, sans-serif; fill: #172033; }
+      #studio5000-architecture-root .detail { font: 15px system-ui, sans-serif; fill: #465469; }
+      #studio5000-architecture-root .label { font: 600 14px ui-monospace, Consolas, monospace; fill: #465469; }
+      #studio5000-architecture-root .zone-label { font: 700 14px system-ui, sans-serif; fill: #465469; letter-spacing: 1.6px; }
+      #studio5000-architecture-root .node { fill: #fff; stroke: #aab7c6; stroke-width: 1.25; }
+      #studio5000-architecture-root .focal { fill: #fff4f3; stroke: #a52835; stroke-width: 1.5; }
+      #studio5000-architecture-root .zone { fill: #f4f6f9; stroke: #d0d9e4; }
+      #studio5000-architecture-root .connector { fill: none; stroke: #64748b; stroke-width: 1.5; }</style>
+    <marker id="studio5000-architecture-arrow" viewBox="0 0 8 8" markerWidth="8" markerHeight="8" refX="8" refY="4" orient="auto-start-reverse" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L8 4 L0 8 Z" fill="#64748b"/>
+    </marker>
+    <style>
+      .name { font: 700 20px system-ui, sans-serif; fill: #172033; }
+      .detail { font: 15px system-ui, sans-serif; fill: #465469; }
+      .label { font: 600 14px ui-monospace, Consolas, monospace; fill: #465469; }
+      .zone-label { font: 700 14px system-ui, sans-serif; fill: #465469; letter-spacing: 1.6px; }
+      .node { fill: #fff; stroke: #aab7c6; stroke-width: 1.25; }
+      .focal { fill: #fff4f3; stroke: #a52835; stroke-width: 1.5; }
+      .zone { fill: #f4f6f9; stroke: #d0d9e4; }
+      .connector { fill: none; stroke: #64748b; stroke-width: 1.5; }
+    </style>
+  </defs>
+
+  <rect width="960" height="600" rx="8" fill="#fff"/>
+  <rect class="zone" x="24" y="264" width="440" height="312" rx="8"/>
+  <rect class="zone" x="496" y="264" width="440" height="312" rx="8"/>
+  <text class="zone-label" x="48" y="292">ONLINE</text>
+  <text class="zone-label" x="520" y="292">OFFLINE</text>
+
+  <g class="connector" marker-end="url(#studio5000-architecture-arrow)">
+    <line x1="480" y1="96" x2="480" y2="136" marker-start="url(#studio5000-architecture-arrow)"/>
+    <path d="M412 204 V228 Q412 236 404 236 H252 Q244 236 244 244 V320"/>
+    <path d="M548 204 V228 Q548 236 556 236 H708 Q716 236 716 244 V320"/>
+    <path d="M176 408 V428 Q176 436 168 436 H152 Q144 436 144 444 V472" marker-start="url(#studio5000-architecture-arrow)"/>
+    <path d="M312 408 V428 Q312 436 320 436 H336 Q344 436 344 444 V472" marker-start="url(#studio5000-architecture-arrow)"/>
+    <line x1="716" y1="408" x2="716" y2="472" marker-start="url(#studio5000-architecture-arrow)"/>
+  </g>
+
+  <g text-anchor="middle">
+    <rect x="268" y="224" width="120" height="24" rx="4" fill="#fff"/>
+    <text class="label" x="328" y="241">.ACD project</text>
+    <rect x="572" y="224" width="128" height="24" rx="4" fill="#fff"/>
+    <text class="label" x="636" y="241">.L5X / .XML</text>
+
+    <rect class="node" x="320" y="28" width="320" height="68" rx="8"/>
+    <text class="name" x="480" y="55">MCP clients</text>
+    <text class="detail" x="480" y="78">Claude Desktop, Cursor, Antigravity</text>
+
+    <rect class="focal" x="320" y="136" width="320" height="68" rx="8"/>
+    <text class="name" x="480" y="163">Studio5000-MCP server</text>
+    <text class="detail" x="480" y="186">FastMCP · Adapter Router</text>
+
+    <rect class="node" x="88" y="320" width="312" height="88" rx="8"/>
+    <text class="name" x="244" y="349">Online adapter</text>
+    <text class="detail" x="244" y="372">Logix Designer SDK + Windows integration</text>
+    <text class="detail" x="244" y="393">Live reads · Guarded ladder edits</text>
+
+    <rect class="node" x="560" y="320" width="312" height="88" rx="8"/>
+    <text class="name" x="716" y="349">Offline adapter</text>
+    <text class="detail" x="716" y="372">XML parsing · NeutralText · Cross-reference</text>
+    <text class="detail" x="716" y="393">L5X import generation and validation</text>
+
+    <rect class="node" x="48" y="472" width="192" height="80" rx="8"/>
+    <text class="name" x="144" y="503">Studio 5000</text>
+    <text class="detail" x="144" y="528">Logix Designer</text>
+
+    <rect class="node" x="248" y="472" width="192" height="80" rx="8"/>
+    <text class="name" x="344" y="499">PLC / emulator</text>
+    <text class="detail" x="344" y="521">ControlLogix</text>
+    <text class="detail" x="344" y="541">CompactLogix</text>
+
+    <rect class="node" x="576" y="472" width="280" height="80" rx="8"/>
+    <text class="name" x="716" y="503">Local L5X files</text>
+    <text class="detail" x="716" y="528">Project exports · Import files</text>
+  </g>
+</svg>
