@@ -37,7 +37,7 @@ class Studio5000SDKClient:
         self.project: Optional[Any] = None
         self.is_online = False
         self.controller_name: str = "UnknownController"
-        self.software_revision: str = "38.00"
+        self.software_revision: str = "39.00"
 
     def connect(self, acd_path: Optional[str] = None) -> Dict[str, Any]:
         """Opens the .ACD project and goes online with the PLC."""
@@ -89,7 +89,7 @@ class Studio5000SDKClient:
             tree = ET.parse(temp_path)
             root = tree.getroot()
 
-            self.software_revision = root.attrib.get("SoftwareRevision", "38.00")
+            self.software_revision = root.attrib.get("SoftwareRevision", "39.00")
             controller_elem = root.find("Controller")
             if controller_elem is not None:
                 self.controller_name = controller_elem.attrib.get("Name", "LogixController")

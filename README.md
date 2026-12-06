@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/krusailor44-afk/Studio5000-MCP/actions/workflows/ci.yml/badge.svg)](https://github.com/krusailor44-afk/Studio5000-MCP/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
-[![Rockwell Studio 5000](https://img.shields.io/badge/Rockwell-Studio%205000%20(v30--v38)-red.svg)](https://www.rockwellautomation.com/)
+[![Rockwell Studio 5000](https://img.shields.io/badge/Rockwell-Studio%205000%20(v30--v39)-red.svg)](https://www.rockwellautomation.com/)
 [![Protocol: Model Context Protocol](https://img.shields.io/badge/MCP-FastMCP-purple.svg)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
@@ -46,7 +46,7 @@ flowchart LR
 
     subgraph Rockwell["Rockwell Ecosystem"]
         PLC[("Physical / Emulated PLC\nControlLogix / CompactLogix")]
-        Studio["Studio 5000 Logix Designer\n(v30 - v38.11)"]
+        Studio["Studio 5000 Logix Designer\n(v30 - v39)"]
         Files[(".L5X Exports & .ACD Projects")]
     end
 
@@ -99,7 +99,7 @@ stateDiagram-v2
 * **Routine Restriction**: Edits are restricted to Relay Ladder Logic (`RLL`). Function Block Diagrams (`FBD`) and Sequential Function Charts (`SFC`) are locked out.
 
 ### ⚡ 4. Studio 5000 v36+ IEC 61131-3 Modernization
-Starting in Studio 5000 v36 (v36, v37, and v38.11), Rockwell standardized comparison instructions:
+Starting in Studio 5000 v36 (v36, v37, v38, and v39), Rockwell standardized comparison instructions:
 * `LES` $\rightarrow$ **`LT`** (Less Than)
 * `GRT` $\rightarrow$ **`GT`** (Greater Than)
 * `LEQ` $\rightarrow$ **`LE`** (Less Than or Equal)
@@ -167,7 +167,7 @@ Studio5000-MCP/
 ### 1. Prerequisites
 * Windows 10 / 11 / Server 2022 (64-bit)
 * Python 3.12+
-* Rockwell Studio 5000 Logix Designer (v30 to v38)
+* Rockwell Studio 5000 Logix Designer (v30 to v39)
 * Rockwell Logix Designer SDK (`logix_designer_sdk` wheel installed from your Rockwell installation directory for online features)
 
 ### 2. Installation

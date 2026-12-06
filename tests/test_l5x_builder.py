@@ -268,3 +268,21 @@ def test_validate_l5x_warns_on_legacy_mnemonics():
     assert "Studio 5000 v36+ requires modern IEC mnemonic 'LT'" in val["warnings"][0]
 
 
+def test_v39_default_revision_and_iec_modernization():
+    """Verifies that Studio 5000 v39 is the default target revision and enforces v36+ IEC mnemonics."""
+    xml = L5XBuilder.build_aoi_envelope(
+        controller_name="PlantCPU",
+        aoi_name="AOI_V39_TEST",
+        rungs=["EQU(Mode, 1) GRT(Speed, 0.0) OTE(Active);"],
+    )
+    assert 'SoftwareRevision="39.00"' in xml
+    assert "EQ(Mode, 1)" in xml
+    assert "GT(Speed, 0.0)" in xml
+    assert "EQU(" not in xml
+    assert "GRT(" not in xml
+
+    val = L5XBuilder.validate_l5x(xml)
+    assert val["valid"] is True
+    assert val["warnings"] == []
+
+

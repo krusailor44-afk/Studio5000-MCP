@@ -318,7 +318,7 @@ def generate_l5x_import(
     rung_comments: Optional[List[str]] = None,
     parameters: Optional[List[Dict[str, Any]]] = None,
     local_tags: Optional[List[Dict[str, Any]]] = None,
-    software_revision: str = "38.00",
+    software_revision: str = L5XBuilder.DEFAULT_SOFTWARE_REVISION,
     output_path: Optional[str] = None
 ) -> Dict[str, Any]:
     """
@@ -340,7 +340,7 @@ def generate_l5x_import(
         rung_comments: Optional list of comments for each rung.
         parameters: Parameter declarations for AOIs (name, type, usage, default, description).
         local_tags: Local tag declarations for AOIs.
-        software_revision: Software revision (e.g. '38.00').
+        software_revision: Software revision (e.g. '39.00').
         output_path: Optional path to save the .L5X file directly to disk.
     """
     return router.offline_adapter.generate_l5x_import(
@@ -368,7 +368,7 @@ def build_aoi_l5x(
     local_tags: Optional[List[Dict[str, Any]]] = None,
     rungs: Optional[List[str]] = None,
     rung_comments: Optional[List[str]] = None,
-    software_revision: str = "38.00",
+    software_revision: str = L5XBuilder.DEFAULT_SOFTWARE_REVISION,
     output_path: Optional[str] = None
 ) -> Dict[str, Any]:
     """
@@ -559,7 +559,7 @@ def build_udt_l5x(
     udt_name: str,
     members: List[Dict[str, Any]],
     description: str = "",
-    software_revision: str = "38.00",
+    software_revision: str = L5XBuilder.DEFAULT_SOFTWARE_REVISION,
     output_path: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
@@ -571,7 +571,7 @@ def build_udt_l5x(
         udt_name: Name of the UDT (e.g. 'UDT_VFD_STATUS').
         members: List of member dicts (name, type, dimension, radix, hidden, access, target, bit_number, description).
         description: Optional UDT description.
-        software_revision: Studio 5000 software revision (default '38.00').
+        software_revision: Studio 5000 software revision (default '39.00').
         output_path: Optional path to save the .L5X file to disk.
     """
     xml_content = L5XBuilder.build_udt_envelope(

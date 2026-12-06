@@ -376,7 +376,7 @@ class LogixOfflineAdapter(PLCAdapter):
         rung_comments: Optional[List[str]] = None,
         parameters: Optional[List[Dict[str, Any]]] = None,
         local_tags: Optional[List[Dict[str, Any]]] = None,
-        software_revision: str = "38.00",
+        software_revision: str = L5XBuilder.DEFAULT_SOFTWARE_REVISION,
         output_path: Optional[str] = None
     ) -> Dict[str, Any]:
         """

@@ -28,7 +28,10 @@ class L5XValidationError(Exception):
 class L5XBuilder:
     """Builds and validates Rockwell Logix XML import envelopes."""
 
-    # IEC 61131-3 comparison mnemonic mapping for Studio 5000 v36+ (v36, v37, v38)
+    # Default target Studio 5000 revision (can be overridden per call or via STUDIO5000_SOFTWARE_REVISION)
+    DEFAULT_SOFTWARE_REVISION: str = os.environ.get("STUDIO5000_SOFTWARE_REVISION", "39.00")
+
+    # IEC 61131-3 comparison mnemonic mapping for Studio 5000 v36+ (v36, v37, v38, v39)
     LEGACY_TO_IEC_COMPARISONS: Dict[str, str] = {
         "EQU": "EQ",
         "NEQ": "NE",
@@ -39,7 +42,7 @@ class L5XBuilder:
     }
 
     @classmethod
-    def modernize_rll_mnemonics(cls, rung_text: str, software_revision: str = "38.00") -> str:
+    def modernize_rll_mnemonics(cls, rung_text: str, software_revision: str = DEFAULT_SOFTWARE_REVISION) -> str:
         """
         Modernizes legacy Rockwell comparison instruction mnemonics to IEC 61131-3 syntax
         for Studio 5000 v36+:
@@ -54,7 +57,7 @@ class L5XBuilder:
             clean_rev = re.sub(r'[^0-9.]', '', software_revision)
             rev_major = float(clean_rev.split(".")[0])
         except Exception:
-            rev_major = 38.0
+            rev_major = 39.0
 
         if rev_major >= 36.0:
             def _repl(match):
@@ -149,7 +152,7 @@ class L5XBuilder:
         rungs: List[str],
         rung_comments: Optional[List[str]] = None,
         new_tags: Optional[List[Dict[str, Any]]] = None,
-        software_revision: str = "38.00"
+        software_revision: str = DEFAULT_SOFTWARE_REVISION
     ) -> str:
         """
         Builds a compliant <RSLogix5000Content> XML fragment containing context and
@@ -227,7 +230,7 @@ class L5XBuilder:
         local_tags: Optional[List[Dict[str, Any]]] = None,
         rungs: Optional[List[str]] = None,
         rung_comments: Optional[List[str]] = None,
-        software_revision: str = "38.00"
+        software_revision: str = DEFAULT_SOFTWARE_REVISION
     ) -> str:
         """
         Builds a 100% schema-compliant Add-On Instruction (.L5X) export envelope.
@@ -381,7 +384,7 @@ class L5XBuilder:
         udt_name: str,
         members: List[Dict[str, Any]],
         description: str = "",
-        software_revision: str = "38.00",
+        software_revision: str = DEFAULT_SOFTWARE_REVISION,
     ) -> str:
         """
         Builds a schema-compliant User-Defined DataType (.L5X) export envelope.
@@ -511,12 +514,12 @@ class L5XBuilder:
         # 6. Validate all Rung ladder logic texts in the document
         rungs_validated = 0
         warnings = []
-        software_revision = root.attrib.get("SoftwareRevision", "38.00")
+        software_revision = root.attrib.get("SoftwareRevision", L5XBuilder.DEFAULT_SOFTWARE_REVISION)
         try:
             clean_rev = re.sub(r'[^0-9.]', '', software_revision)
             rev_major = float(clean_rev.split(".")[0])
         except Exception:
-            rev_major = 38.0
+            rev_major = 39.0
 
         for rung_elem in root.iter("Rung"):
             rungs_validated += 1
