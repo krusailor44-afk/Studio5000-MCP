@@ -1,305 +1,119 @@
-"""
-Rockwell Logix Designer SDK Client.
+"""Read-only Rockwell Logix Designer SDK client."""
 
-Wraps the official Rockwell Logix Designer Python SDK (logix_designer_sdk) to interact
-directly with active .ACD projects while online with the controller.
-"""
-
-import os
+import inspect
 import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Any, Optional
 
-# Try importing the official Rockwell Logix Designer SDK
 try:
     import logix_designer_sdk as sdk
-    from logix_designer_sdk.enums import (
-        ConnectedState,
-        OperationMode,
-        PartialImportOption,
-        DataType
-    )
+    from logix_designer_sdk.enums import ConnectedState, DataType, OperationMode
+
     SDK_AVAILABLE = True
 except ImportError:
     SDK_AVAILABLE = False
     sdk = None
 
-from .l5x_builder import L5XBuilder
-from .safety_validator import SafetyValidator, SafetyGateViolation
+
+async def _sdk_call(method, *args):
+    """Support both synchronous and asynchronous SDK releases."""
+    result = method(*args)
+    return await result if inspect.isawaitable(result) else result
 
 
 class Studio5000SDKClient:
-    """Manages active online connection and SDK operations with Studio 5000 Logix Designer."""
-
-    def __init__(self, acd_path: Optional[str] = None):
+    def __init__(self, acd_path: str):
         self.acd_path = acd_path
         self.project: Optional[Any] = None
         self.is_online = False
-        self.controller_name: str = "UnknownController"
-        self.software_revision: str = "39.00"
 
-    def connect(self, acd_path: Optional[str] = None) -> Dict[str, Any]:
-        """Opens the .ACD project and goes online with the PLC."""
-        if acd_path:
-            self.acd_path = acd_path
+    def close(self) -> None:
+        project = self.project
+        self.project = None
+        self.is_online = False
+        if project is not None:
+            project.close()
 
-        if not self.acd_path:
-            raise ValueError("No .ACD project path specified.")
-
-        path_obj = Path(self.acd_path)
-        if not path_obj.exists():
+    async def connect(self) -> None:
+        if not SDK_AVAILABLE:
+            raise RuntimeError("Rockwell Logix Designer SDK (logix_designer_sdk) is not installed.")
+        if not Path(self.acd_path).is_file():
             raise FileNotFoundError(f"Project file not found: {self.acd_path}")
 
-        if not SDK_AVAILABLE:
-            raise RuntimeError(
-                "Rockwell Logix Designer SDK (logix_designer_sdk) is not installed. "
-                "Install the wheel from your Studio 5000 SDK directory."
-            )
+        if self.project is None:
+            self.project = await _sdk_call(sdk.LogixProject.open_logix_project, self.acd_path)
+        try:
+            state = await _sdk_call(self.project.read_connected_state)
+            if state != ConnectedState.ONLINE:
+                await _sdk_call(self.project.go_online)
+                state = await _sdk_call(self.project.read_connected_state)
+            if state != ConnectedState.ONLINE:
+                raise RuntimeError(f"Controller is still in state {state.name}.")
+            self.is_online = True
+        except Exception:
+            self.close()
+            raise
 
-        # Open project via SDK
-        self.project = sdk.LogixProject.open_logix_project(str(path_obj))
+    async def _export(self, xpath: str) -> ET.Element:
+        with tempfile.TemporaryDirectory(prefix="studio5000-export-") as tmp_dir:
+            path = Path(tmp_dir, "export.L5X")
+            await _sdk_call(self.project.partial_export_to_xml_file, xpath, str(path))
+            return ET.parse(path).getroot()
 
-        # Check and transition to online mode
-        state = self.project.read_connected_state()
-        if state != ConnectedState.ONLINE:
-            self.project.go_online()
+    async def read_routine(self, program_name: str, routine_name: str) -> dict[str, Any]:
+        await self.connect()
+        xpath = f"Controller/Programs/Program[@Name='{program_name}']/Routines/Routine[@Name='{routine_name}']"
+        root = await self._export(xpath)
+        routine = root.find(f"./{xpath}")
+        if routine is None:
+            raise ValueError(f"Routine '{routine_name}' not found in program '{program_name}'.")
 
-        self.is_online = (self.project.read_connected_state() == ConnectedState.ONLINE)
-
-        # Retrieve controller metadata from export
-        self._cache_controller_info()
-
+        rungs = [
+            {
+                "number": int(rung.get("Number", 0)),
+                "type": rung.get("Type", "N"),
+                "comment": (rung.findtext("Comment") or "").strip(),
+                "logic": (rung.findtext("Text") or "").strip(),
+            }
+            for rung in routine.findall("./RLLContent/Rung")
+        ]
         return {
-            "status": "connected",
-            "project_file": str(path_obj),
-            "is_online": self.is_online,
-            "controller_name": self.controller_name,
-            "software_revision": self.software_revision
+            "program": program_name,
+            "routine": routine_name,
+            "type": routine.get("Type", "RLL"),
+            "rung_count": len(rungs),
+            "has_pending_edits": any(rung["type"] != "N" for rung in rungs),
+            "rungs": rungs,
         }
 
-    def _cache_controller_info(self) -> None:
-        """Reads controller name and software revision from project root."""
-        try:
-            with tempfile.NamedTemporaryFile(suffix=".xml", delete=False) as tf:
-                temp_path = tf.name
+    async def read_tag(self, tag_name: str, program_name: Optional[str] = None) -> dict[str, Any]:
+        await self.connect()
+        scope_path = f"Controller/Programs/Program[@Name='{program_name}']" if program_name else "Controller"
+        xpath = f"{scope_path}/Tags/Tag[@Name='{tag_name}']"
+        root = await self._export(xpath)
+        tag = root.find(f"./{xpath}")
+        if tag is None:
+            raise ValueError(f"Tag '{tag_name}' not found in scope '{program_name or 'Controller'}'.")
 
-            # Export controller root context
-            self.project.partial_export_to_xml_file("Controller", temp_path)
-            tree = ET.parse(temp_path)
-            root = tree.getroot()
-
-            self.software_revision = root.attrib.get("SoftwareRevision", "39.00")
-            controller_elem = root.find("Controller")
-            if controller_elem is not None:
-                self.controller_name = controller_elem.attrib.get("Name", "LogixController")
-        except Exception:
-            pass
-        finally:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-
-    def read_routine(self, program_name: str, routine_name: str) -> Dict[str, Any]:
-        """
-        Exports and reads the ladder logic of a specified routine.
-        Returns parsed rungs with their rung numbers, pending state, comments, and logic text.
-        """
-        if not self.project:
-            self.connect()
-
-        xpath = f"Controller/Programs/Program[@Name='{program_name}']/Routines/Routine[@Name='{routine_name}']"
-
-        with tempfile.NamedTemporaryFile(suffix=".xml", delete=False) as tf:
-            temp_path = tf.name
-
-        try:
-            self.project.partial_export_to_xml_file(xpath, temp_path)
-            tree = ET.parse(temp_path)
-            root = tree.getroot()
-
-            routine_elem = root.find(f".//Routine[@Name='{routine_name}']")
-            if routine_elem is None:
-                raise ValueError(f"Routine '{routine_name}' not found in program '{program_name}'.")
-
-            routine_type = routine_elem.attrib.get("Type", "RLL")
-
-            rungs_data = []
-            has_pending_edits = False
-
-            rll_elem = routine_elem.find("RLLContent")
-            if rll_elem is not None:
-                for rung in rll_elem.findall("Rung"):
-                    rung_num = int(rung.attrib.get("Number", 0))
-                    rung_type = rung.attrib.get("Type", "N")  # N=Normal, I=Insert pending, R=Replace pending, D=Delete pending
-                    if rung_type != "N":
-                        has_pending_edits = True
-
-                    comment_elem = rung.find("Comment")
-                    comment = comment_elem.text if (comment_elem is not None and comment_elem.text) else ""
-
-                    text_elem = rung.find("Text")
-                    logic_text = text_elem.text if (text_elem is not None and text_elem.text) else ""
-
-                    rungs_data.append({
-                        "number": rung_num,
-                        "type": rung_type,
-                        "comment": comment.strip(),
-                        "logic": logic_text.strip()
-                    })
-
-            return {
-                "program": program_name,
-                "routine": routine_name,
-                "type": routine_type,
-                "rung_count": len(rungs_data),
-                "has_pending_edits": has_pending_edits,
-                "rungs": rungs_data
-            }
-        finally:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-
-    def read_tag(self, tag_name: str, program_name: Optional[str] = None) -> Dict[str, Any]:
-        """
-        Reads live tag value and data type from the controller online.
-        """
-        if not self.project:
-            self.connect()
-
-        # Build fully qualified tag path
-        tag_path = f"Program:{program_name}.{tag_name}" if program_name else tag_name
-
-        # Query metadata via export
-        meta_xpath = (
-            f"Controller/Programs/Program[@Name='{program_name}']/Tags/Tag[@Name='{tag_name}']"
-            if program_name else
-            f"Controller/Tags/Tag[@Name='{tag_name}']"
-        )
-
-        metadata: Dict[str, Any] = {}
-        with tempfile.NamedTemporaryFile(suffix=".xml", delete=False) as tf:
-            temp_path = tf.name
-
-        try:
-            self.project.partial_export_to_xml_file(meta_xpath, temp_path)
-            tree = ET.parse(temp_path)
-            tag_elem = tree.getroot().find(".//Tag")
-            if tag_elem is not None:
-                metadata = tag_elem.attrib
-        except Exception:
-            pass
-        finally:
-            if os.path.exists(temp_path):
-                os.remove(temp_path)
-
-        # Read live value via SDK typed helpers
-        live_val: Any = None
-        data_type = metadata.get("DataType", "UNKNOWN")
-
-        try:
-            if data_type.upper() == "BOOL":
-                live_val = self.project.get_tag_value_bool(tag_path, OperationMode.ONLINE)
-            elif data_type.upper() in ("DINT", "INT", "SINT", "LINT"):
-                live_val = self.project.get_tag_value_dint(tag_path, OperationMode.ONLINE)
-            elif data_type.upper() in ("REAL", "LREAL"):
-                live_val = self.project.get_tag_value_real(tag_path, OperationMode.ONLINE)
-            elif data_type.upper() == "STRING":
-                live_val = self.project.get_tag_value_string(tag_path, OperationMode.ONLINE)
-            else:
-                raw_bytes = self.project.get_tag_value(tag_path, OperationMode.ONLINE, DataType.RAW)
-                live_val = f"<bytes len={len(raw_bytes)}>"
-        except Exception as e:
-            live_val = f"<Read Error: {e}>"
+        data_type = tag.get("DataType", "UNKNOWN")
+        scalar_type = {"STRING_16": "string", "STRING_32": "string"}.get(data_type, data_type.lower())
+        typed_reader = getattr(self.project, f"get_tag_value_{scalar_type}", None)
+        if typed_reader is not None and not tag.get("Dimensions"):
+            value = await _sdk_call(typed_reader, xpath, OperationMode.ONLINE)
+            if isinstance(value, bytes):
+                value = int.from_bytes(value, byteorder="little")
+        else:
+            raw = await _sdk_call(self.project.get_tag_value, xpath, OperationMode.ONLINE, DataType.BYTE_ARRAY)
+            value = f"<bytes len={len(raw)}>"
 
         return {
             "tag": tag_name,
             "scope": program_name or "Controller",
             "data_type": data_type,
-            "value": live_val,
-            "external_access": metadata.get("ExternalAccess", "Read/Write"),
-            "tag_type": metadata.get("TagType", "Base"),
-            "usage": metadata.get("Usage", "Local"),
-            "is_alias": bool(metadata.get("AliasFor"))
+            "value": value,
+            "external_access": tag.get("ExternalAccess", "Read/Write"),
+            "tag_type": tag.get("TagType", "Base"),
+            "usage": tag.get("Usage", "Local"),
+            "is_alias": bool(tag.get("AliasFor")),
         }
-
-    def propose_edit(
-        self,
-        program_name: str,
-        routine_name: str,
-        insert_position: int,
-        replace_count: int,
-        new_rungs: List[str],
-        new_rung_comments: Optional[List[str]] = None,
-        new_tags: Optional[List[Dict[str, Any]]] = None
-    ) -> Dict[str, Any]:
-        """
-        Pushes staged changes (new rungs, replaced rungs, new tags) to the controller
-        as pending edits (AcceptEdits).
-        """
-        if not self.project:
-            self.connect()
-
-        # Step 1: Pre-read routine to verify routine type and existing instructions
-        current_routine = self.read_routine(program_name, routine_name)
-        routine_type = current_routine.get("type", "RLL")
-
-        # Step 2: Enforce Hardcoded Safety Gates
-        SafetyValidator.validate_proposed_rungs(
-            routine_name=routine_name,
-            routine_type=routine_type,
-            rungs=new_rungs
-        )
-
-        # Validate any new context tags against safety gates
-        if new_tags:
-            for tag in new_tags:
-                SafetyValidator.validate_tag_name(tag.get("name", ""))
-
-        # Step 3: Build Compliant Partial Import L5X XML
-        l5x_content = L5XBuilder.build_partial_import_envelope(
-            controller_name=self.controller_name,
-            program_name=program_name,
-            routine_name=routine_name,
-            rungs=new_rungs,
-            rung_comments=new_rung_comments,
-            new_tags=new_tags,
-            software_revision=self.software_revision
-        )
-
-        with tempfile.NamedTemporaryFile(suffix=".L5X", mode="w", encoding="utf-8", delete=False) as tf:
-            tf.write(l5x_content)
-            temp_l5x = tf.name
-
-        try:
-            xpath = f"Controller/Programs/Program[@Name='{program_name}']/Routines/Routine[@Name='{routine_name}']"
-            
-            # Execute SDK Partial Import with ACCEPT_EDITS (creates pending zone in controller)
-            self.project.partial_import_rungs_from_xml_file(
-                xpath,
-                insert_position,
-                replace_count,
-                temp_l5x,
-                PartialImportOption.ACCEPT_EDITS
-            )
-
-            # Re-read routine to verify pending zone state
-            post_routine = self.read_routine(program_name, routine_name)
-
-            return {
-                "status": "pending_accepted",
-                "program": program_name,
-                "routine": routine_name,
-                "insert_position": insert_position,
-                "replace_count": replace_count,
-                "rungs_proposed": len(new_rungs),
-                "zone_state": "pending",
-                "message": (
-                    f"Successfully pushed {len(new_rungs)} rungs to '{routine_name}' as pending edits. "
-                    "Logic is now in accepted pending state (not executing yet). "
-                    "Call 'test_edits' to test on the live controller."
-                ),
-                "rungs": post_routine.get("rungs", [])
-            }
-        finally:
-            if os.path.exists(temp_l5x):
-                os.remove(temp_l5x)

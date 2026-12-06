@@ -3,7 +3,7 @@ Enterprise Model Context Protocol (MCP) Server for Rockwell Studio 5000.
 
 Provides a unified, protocol-agnostic MCP transport interface connecting AI assistants
 to Rockwell Automation Studio 5000 Logix Designer:
-- Feature Module A: Live Online Logic Editing (via Rockwell Logix SDK & Win32 MFC Automation)
+- Feature Module A: Live tag and routine reads via the Rockwell Logix SDK
 - Feature Module B: Offline Code Generation & Translation (via .L5X XML & Compact NeutralText)
 - Enterprise Error Shielding: Guarantees zero MCP transport disconnections during hallucinations or bad parameters.
 """
@@ -12,6 +12,7 @@ import os
 import sys
 import logging
 import argparse
+import asyncio
 import functools
 from typing import Dict, List, Optional, Any, Callable
 
@@ -33,10 +34,8 @@ except (ImportError, ModuleNotFoundError):
 
 from .adapters import (
     AdapterRouter,
-    AdapterMode,
     PLCAdapterError,
-    UnsupportedOperationError,
-    ProjectNotFoundError
+    UnsupportedOperationError
 )
 from .safety_validator import SafetyGateViolation
 from .l5x_builder import L5XBuilder, L5XValidationError
@@ -52,10 +51,9 @@ mcp = FastMCP(
     name="Studio 5000 Logix Assistant",
     instructions=(
         "Industrial Automation MCP server for Rockwell Studio 5000 Logix Designer. "
-        "Supports live online PLC editing via Logix SDK / Win32 automation, offline .L5X/.UDT/.AOI "
+        "Supports live PLC reads via Logix SDK, offline .L5X/.UDT/.AOI "
         "generation, NeutralText translation, RLL/ST cross-reference search, advisory V35 XSD validation, "
-        "local Studio 5000 Help lookup, Tag CSV I/O mapping, and optional PDF engineering drawing tag extraction, "
-        "all protected by hardcoded industrial safety gates."
+        "local Studio 5000 Help lookup, Tag CSV I/O mapping, and optional PDF engineering drawing tag extraction."
     )
 )
 
@@ -116,24 +114,35 @@ def shield_mcp_tool(func: Callable) -> Callable:
     return wrapper
 
 
+def register_project_tool(func: Callable) -> Callable:
+    """Run blocking project operations off the MCP event loop."""
+
+    @functools.wraps(func)
+    async def run_in_worker(*args, **kwargs) -> Dict[str, Any]:
+        return await asyncio.to_thread(func, *args, **kwargs)
+
+    mcp.tool()(run_in_worker)
+    return func
+
+
 # ==========================================
 # UNIVERSAL CONTEXT & ROUTING TOOLS
 # ==========================================
 
-@mcp.tool()
+@register_project_tool
 @shield_mcp_tool
 def set_active_project(project_path: str) -> Dict[str, Any]:
     """
-    Sets or switches the active project context between a live .ACD project and an offline .L5X export.
+    Sets or switches the active project context between an .ACD project for live reads and an offline .L5X export.
     Dynamically reconfigures the internal adapter to route subsequent commands appropriately.
 
     Args:
-        project_path: Absolute path to the .ACD (for live online editing) or .L5X (for offline engineering).
+        project_path: Absolute path to the .ACD (for live reads) or .L5X (for offline engineering).
     """
     return router.set_active_project(project_path)
 
 
-@mcp.tool()
+@register_project_tool
 @shield_mcp_tool
 def get_project_status() -> Dict[str, Any]:
     """
@@ -147,23 +156,22 @@ def get_project_status() -> Dict[str, Any]:
 # ONLINE EDIT LIFECYCLE TOOLS (Module A)
 # ==========================================
 
-@mcp.tool()
+@register_project_tool
 @shield_mcp_tool
 def read_routine(program_name: str, routine_name: str) -> Dict[str, Any]:
     """
     Fetches the ladder logic (RLL) of a routine.
-    In ONLINE mode: queries live controller scan with active zone states ('N', 'I', 'R', 'D').
+    In ONLINE mode: exports the selected routine through the connected SDK with available rung states ('N', 'I', 'R', 'D').
     In OFFLINE mode: extracts routine directly from the loaded .L5X project file.
 
     Args:
         program_name: Target controller program (e.g. 'MainProgram' or 'Sonic_Mixing_Skid').
         routine_name: Target ladder routine (e.g. 'MainRoutine' or 'VALVE_CONTROL').
     """
-    adapter = router.get_adapter()
-    return adapter.read_routine(program_name, routine_name)
+    return router.read_routine(program_name, routine_name)
 
 
-@mcp.tool()
+@register_project_tool
 @shield_mcp_tool
 def read_tag(tag_name: str, program_name: Optional[str] = None) -> Dict[str, Any]:
     """
@@ -173,8 +181,7 @@ def read_tag(tag_name: str, program_name: Optional[str] = None) -> Dict[str, Any
         tag_name: Name of the tag to inspect (e.g. 'Pump_Speed', 'FAULT[0].11', or 'VFD:I.Active').
         program_name: Optional program name for program-scoped tags. Omit for controller-scoped tags.
     """
-    adapter = router.get_adapter()
-    return adapter.read_tag(tag_name, program_name)
+    return router.read_tag(tag_name, program_name)
 
 
 @mcp.tool()
@@ -188,24 +195,7 @@ def propose_edit(
     new_rung_comments: Optional[List[str]] = None,
     new_tags: Optional[List[Dict[str, Any]]] = None
 ) -> Dict[str, Any]:
-    """
-    Pushes staged ladder logic changes to the controller as pending edits (AcceptEdits).
-    
-    Hardcoded Safety Gates:
-    - Rejects edits referencing tags with 'Safety_' prefix.
-    - Rejects writes to Alias tags, Consumed tags, or tags with External Access = None.
-    - Rejects edits to routines calling Add-On Instructions (AOIs) or Function Block Diagrams (FBD).
-    - Automatically validates RLL ladder branch syntax (prevents Studio 5000 Error 12740-0).
-
-    Args:
-        program_name: Target program (e.g. 'MainProgram').
-        routine_name: Target routine (must be Relay Ladder Logic).
-        insert_position: 0-indexed rung number where insertion or replacement begins.
-        replace_count: Number of existing rungs to replace (0 to insert new rungs).
-        new_rungs: List of ladder logic strings (e.g. ["XIC(Start_PB) OTE(Run_Motor);"]).
-        new_rung_comments: Optional comments matching new_rungs.
-        new_tags: Optional new context tags to declare, e.g. [{"name": "StepTimer", "type": "TIMER"}].
-    """
+    """Reports that automated online staging is unavailable."""
     adapter = router.get_adapter()
     return adapter.propose_edit(
         program_name=program_name,
@@ -221,14 +211,7 @@ def propose_edit(
 @mcp.tool()
 @shield_mcp_tool
 def test_edits(program_name: str, routine_name: str) -> Dict[str, Any]:
-    """
-    Activates Test Mode for pending edits on the live controller (Studio 5000 verb 32061).
-    The controller runs proposed logic while preserving original logic in memory.
-
-    Args:
-        program_name: Program containing pending edits.
-        routine_name: Routine containing pending edits.
-    """
+    """Reports that automated testing of controller edits is unavailable."""
     adapter = router.get_adapter()
     return adapter.test_edits(program_name, routine_name)
 
@@ -236,13 +219,7 @@ def test_edits(program_name: str, routine_name: str) -> Dict[str, Any]:
 @mcp.tool()
 @shield_mcp_tool
 def untest_edits(program_name: str, routine_name: str) -> Dict[str, Any]:
-    """
-    Reverts controller execution back to original logic without losing pending edits (verb 32062).
-
-    Args:
-        program_name: Program containing tested edits.
-        routine_name: Routine containing tested edits.
-    """
+    """Reports that automated reversal of tested controller edits is unavailable."""
     adapter = router.get_adapter()
     return adapter.untest_edits(program_name, routine_name)
 
@@ -250,18 +227,7 @@ def untest_edits(program_name: str, routine_name: str) -> Dict[str, Any]:
 @mcp.tool()
 @shield_mcp_tool
 def assemble_edits(program_name: str, routine_name: str, confirmed: bool = False) -> Dict[str, Any]:
-    """
-    Permanently finalizes pending edits on the running controller (verb 32063).
-    
-    CRITICAL STRUCTURAL SAFEGUARD:
-    Requires explicit manual confirmation (confirmed=True). Calling with confirmed=False
-    is immediately rejected without affecting the controller.
-
-    Args:
-        program_name: Program containing tested edits.
-        routine_name: Routine containing tested edits.
-        confirmed: Explicit confirmation flag from the human controls engineer.
-    """
+    """Rejects unconfirmed requests and reports that automated assembly is unavailable."""
     if not confirmed:
         return {
             "status": "REJECTED_BY_SAFEGUARD",
@@ -272,7 +238,7 @@ def assemble_edits(program_name: str, routine_name: str, confirmed: bool = False
             ),
             "confirmed": False
         }
-    adapter = router.online_adapter if router.mode != AdapterMode.OFFLINE else router.get_adapter()
+    adapter = router.get_adapter()
     return adapter.assemble_edits(program_name, routine_name, confirmed=confirmed)
 
 
@@ -638,21 +604,21 @@ def main():
     )
     parser.add_argument("--host", default="127.0.0.1", help="Host for SSE/HTTP transport (default: 127.0.0.1)")
     parser.add_argument("--port", type=int, default=8080, help="Port for SSE/HTTP transport (default: 8080)")
-    args, unknown = parser.parse_known_args()
+    args = parser.parse_args()
 
     init_path = args.project_path or args.acd_path or args.l5x_path
     if init_path:
         router.set_active_project(init_path)
 
-    if args.transport != "stdio" and hasattr(mcp, "settings"):
-        mcp.settings.host = args.host
-        mcp.settings.port = args.port
-
     logger.info(f"Starting Studio 5000 MCP Server over {args.transport} transport...")
     if args.transport == "stdio":
         mcp.run()
-    else:
+    elif hasattr(getattr(mcp, "settings", None), "host"):
+        mcp.settings.host = args.host
+        mcp.settings.port = args.port
         mcp.run(transport=args.transport)
+    else:
+        mcp.run(transport=args.transport, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,8 @@ import os
 import pytest
 from studio5000_live_mcp.adapters.router import AdapterRouter
 from studio5000_live_mcp.adapters.base import AdapterMode, PLCAdapterError, UnsupportedOperationError
-from studio5000_live_mcp.server import shield_mcp_tool, read_routine, assemble_edits
+from studio5000_live_mcp import server
+from studio5000_live_mcp.server import shield_mcp_tool
 
 
 def test_router_state_switching(tmp_path):
@@ -32,6 +33,12 @@ def test_router_state_switching(tmp_path):
     assert res_acd["status"] == "success"
     assert router.mode == AdapterMode.ONLINE
     assert router.get_adapter() is router.online_adapter
+    assert router.get_status()["online_ready"] is False
+    assert router.get_status()["offline_ready"] is False
+    with pytest.raises(PLCAdapterError, match="no active L5X project"):
+        router.offline_adapter.parse_l5x()
+    assert router.offline_adapter.parse_l5x(l5x_file)["status"] == "success"
+    assert AdapterRouter().mode == AdapterMode.UNCONFIGURED
 
 
 def test_router_rejects_invalid_extension(tmp_path):
@@ -70,3 +77,33 @@ def test_shield_mcp_tool_catches_unexpected_exception():
     res = crashing_tool()
     assert res["status"] == "INTERNAL_ERROR"
     assert "ZeroDivisionError" in res["error"]
+
+
+def test_online_edit_tools_reject_requests_before_connecting(monkeypatch, tmp_path):
+    router = AdapterRouter()
+    project = tmp_path / "Project.ACD"
+    project.touch()
+    router.set_active_project(str(project))
+    monkeypatch.setattr(server, "router", router)
+
+    def unexpected_connection():
+        pytest.fail("An unavailable edit operation attempted to access the controller")
+
+    monkeypatch.setattr(router.online_adapter, "_ensure_client", unexpected_connection)
+    assert server.propose_edit("Main", "Logic", 0, 0, ["NOP();"])["status"] == "UNSUPPORTED_OPERATION"
+    assert server.test_edits("Main", "Logic")["status"] == "UNSUPPORTED_OPERATION"
+    assert server.untest_edits("Main", "Logic")["status"] == "UNSUPPORTED_OPERATION"
+    assert server.assemble_edits("Main", "Logic", confirmed=True)["status"] == "UNSUPPORTED_OPERATION"
+
+
+def test_non_l5x_xml_does_not_replace_active_project(tmp_path):
+    router = AdapterRouter()
+    valid = tmp_path / "project.L5X"
+    valid.write_text("<RSLogix5000Content TargetName='Valid'/>")
+    router.set_active_project(str(valid))
+    invalid = tmp_path / "unrelated.xml"
+    invalid.write_text("<Unrelated/>")
+
+    with pytest.raises(PLCAdapterError, match="Not a Rockwell L5X document"):
+        router.set_active_project(str(invalid))
+    assert router.offline_adapter.parse_l5x()["target_name"] == "Valid"

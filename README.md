@@ -6,17 +6,17 @@
 [![Protocol: Model Context Protocol](https://img.shields.io/badge/MCP-FastMCP-purple.svg)](https://modelcontextprotocol.io/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-Studio5000-MCP is a **Model Context Protocol (MCP)** server that connects MCP-compatible AI assistants (such as Claude Desktop, Cursor, Antigravity, and Cline) to **Rockwell Automation Studio 5000 Logix Designer** workflows for **Allen-Bradley ControlLogix and CompactLogix PLCs**. It supports both live online tag and ladder logic operations over the Logix Designer SDK and offline `.L5X` inspection, cross-referencing, and code generation without requiring a live controller.
+Studio5000-MCP is a **Model Context Protocol (MCP)** server that connects MCP-compatible AI assistants (such as Claude Desktop, Cursor, Antigravity, and Cline) to **Rockwell Automation Studio 5000 Logix Designer** workflows for **Allen-Bradley ControlLogix and CompactLogix PLCs**. It supports both live tag and routine reads over the Logix Designer SDK and offline `.L5X` inspection, cross-referencing, and code generation without requiring a live controller.
 
 *(Independent open-source project; not affiliated with or endorsed by Rockwell Automation.)*
 
 ## What You Can Do With Studio5000-MCP
 
-* **Read Live PLC Tags and Run Gated Online Ladder Edits:** Inspect live tag values and Relay Ladder Logic (`RLL`) routines, stage pending rung changes (`propose_edit` via `AcceptEdits`), toggle Test Mode (`test_edits` / `untest_edits`) to verify behavior without overwriting original rungs, and commit to controller memory (`assemble_edits`) only when an explicit `confirmed=True` flag is passed.
+* **Read Live PLC Tags and Routines:** Use the Logix Designer SDK with a configured `.ACD` project. The MCP keeps the four online edit tools registered for compatibility and returns a diagnostic when callers request them.
 * **Inspect Offline `.L5X` Projects and Cross-Reference Tag Usage:** List tags by controller or program scope, inspect hardware I/O modules and slots, read both `RLL` and Structured Text (`ST`) routines, and run `search_logic` to locate every rung or line referencing a tag or member across programs and Add-On Instructions (AOIs).
 * **Generate and Validate `.L5X` Imports for Routines, AOIs, and UDTs:** Build ready-to-import `.L5X` files for routines, AOIs, and user-defined types (UDTs, including `BIT` overlay structures) with pre-import checks for `Use="Target"` (Error 25134-80044178), parallel branch syntax (Error 12740-0), Studio 5000 v36+ IEC comparison mnemonics (`LT`, `GT`, `LE`, `GE`, `EQ`, `NE`), and advisory `RSLogix5000_V35.xsd` schema validation.
 * **Convert Verbose `.L5X` XML to Compact Logix NeutralText:** Translate XML ladder rungs into readable Logix NeutralText (`XIC(Run) LT(PV, SP) OTE(Motor);`) so AI assistants can review and reason over large routines without wasting context window space, and look up local Studio 5000 HTML Help topics (`search_instruction_help`, `get_instruction_help`) directly from an installed Help directory.
-* **Enforce Code-Level Tag Guardrails and Analyze Exports:** Block online edits targeting tags with a `Safety_` prefix, alias tags, consumed tags, `ExternalAccess="None"` tags, non-RLL routines, or AOI calls; categorize Studio 5000 Tag `.CSV` exports by rack/slot I/O; and optionally extract equipment tags (`M001`, `VFD01`, `CV-001`) from CAD/P&ID PDFs when `PyMuPDF` is installed.
+* **Analyze Engineering Exports:** Categorize tags in Studio 5000 `.CSV` exports by rack and slot and extract equipment tags from text-based drawings with the optional `PyMuPDF` dependency.
 
 ---
 
@@ -24,7 +24,7 @@ Studio5000-MCP is a **Model Context Protocol (MCP)** server that connects MCP-co
 
 Interacting with programmable logic controllers in live plants requires strict discipline around syntax, tag scope, and controller state. Standard LLMs frequently hallucinate invalid ladder syntax (such as malformed single-leg branches causing Studio 5000 Error 12740-0, obsolete comparison mnemonics on v36+, or missing XML target headers). 
 
-**Studio5000-MCP** addresses this by establishing a schema-enforced and safety-gated bridge:
+**Studio5000-MCP** addresses this by establishing offline engineering tools and read access through the Logix Designer SDK:
 
 ```mermaid
 flowchart LR
@@ -35,12 +35,11 @@ flowchart LR
     subgraph MCP["MCP Server Core"]
         FastMCP["FastMCP stdio Transport"]
         Router{"Adapter Router"}
-        Safety["Hardcoded Safety Gates"]
-        L5XVal["L5X Schema & Syntax Validator"]
+            L5XVal["L5X Schema & Syntax Validator"]
     end
 
     subgraph Adapters["Modular Adapters"]
-        Online["LogixOnlineAdapter\n(Logix Designer SDK + Win32)"]
+        Online["LogixOnlineAdapter\n(Logix Designer SDK)"]
         Offline["LogixOfflineAdapter\n(XML Parsing + NeutralText)"]
     end
 
@@ -52,12 +51,11 @@ flowchart LR
 
     Agent <--> FastMCP
     FastMCP --> Router
-    Router --> Safety
-    Safety --> L5XVal
-    L5XVal --> Online
+    Router --> L5XVal
+    Router --> Online
     L5XVal --> Offline
-    Online <--> PLC
-    Online <--> Studio
+    Online --> PLC
+    Online --> Studio
     Offline <--> Files
 ```
 
@@ -65,38 +63,22 @@ flowchart LR
 
 ## Core Features
 
-### 🟢 1. Safe Online Editing Lifecycle (Module A)
-Enforces Studio 5000's native online edit zone progression (`N` Normal $\rightarrow$ `I` Insert Pending $\rightarrow$ `R` Running Edits):
-* **`read_routine` & `read_tag`**: Safely read live ladder logic, instruction states, and process tag values.
-* **`propose_edit`**: Injects new or replaced rungs as **Accepted Pending Edits** (`AcceptEdits`). Logic is buffered in the controller but **not yet executed**.
-* **`test_edits`**: Invokes MFC lifecycle verb `32061` to toggle Test Mode. Controller executes proposed edits in RAM while keeping original rungs intact.
-* **`untest_edits`**: Reverts controller scan back to original rungs instantly if anomalous process behavior is detected.
-* **`assemble_edits`**: Finalizes changes into non-volatile memory. **Strictly guarded by a Human-in-the-Loop requirement (`confirmed=True`).**
+### 1. Live PLC Reads
 
-```mermaid
-stateDiagram-v2
-    [*] --> Standby: Controller Online
-    Standby --> PendingEdits: propose_edit() [AcceptEdits]
-    PendingEdits --> InTest: test_edits() [Verb 32061]
-    InTest --> PendingEdits: untest_edits() [Verb 32062]
-    InTest --> HumanApproval: Review Process Telemetry
-    HumanApproval --> Assembled: assemble_edits(confirmed=True)
-    HumanApproval --> PendingEdits: Reject / Revert
-    Assembled --> Standby: Logic Active in Non-Volatile Memory
-```
+`read_routine` and `read_tag` open the configured `.ACD` through the Logix Designer SDK on the first read. `get_project_status` reports desktop-window detection separately from SDK connection readiness.
+
+The existing `propose_edit`, `test_edits`, `untest_edits`, and `assemble_edits` endpoints return an unavailable result. Manage online edits in Studio 5000 Logix Designer.
 
 ### 🟠 2. Offline Engineering, Cross-Reference & Code Synthesis (Module B)
 * **`parse_l5x`, `list_tags`, `get_udt`, `get_aoi`, `list_modules`**: Granular offline `.L5X` inspection across Controller & Program scopes, hardware slots, UDTs (skipping hidden internal members), and both **RLL** and **Structured Text (ST)** routines.
 * **`search_logic`**: Fast cross-reference engine indexing every tag and dotted member across Programs and AOIs (both RLL and ST).
 * **`translate_to_neutral_text`**: Strips verbose XML wrappers into concise Logix NeutralText syntax (e.g., `XIC(Run) LT(PV, SP) OTE(Motor);`), **reducing LLM context window consumption by 85–92%**.
-* **`generate_l5x_import`, `build_aoi_l5x`, `build_udt_l5x`**: Generates 100% schema-compliant `.L5X` import fragments for Routines, AOIs, and UDTs (including `BIT` overlay structures).
+* **`generate_l5x_import`, `build_aoi_l5x`, `build_udt_l5x`**: Generates `.L5X` import fragments for Routines, AOIs, and UDTs (including `BIT` overlay structures).
 * **Engineering Intelligence**: Local Studio 5000 HTML Help lookup (`search_instruction_help`, `get_instruction_help`), Tag CSV rack/slot I/O mapping (`parse_tag_csv`), advisory Rockwell V35 XSD validation, and optional AutoCAD/P&ID PDF equipment tag extraction (`parse_pdf_drawing`).
 
-### 🛡️ 3. Unbypassable Industrial Safety Gates
-* **Safety Tag Blacklist**: Writes or edits to tags beginning with `Safety_` (e.g. `Safety_Estop_PB`, `Safety_Door_Interlock`) are **hard-blocked** with a `PROHIBITED_SAFETY_TAG` exception.
-* **Alias & Consumed Tag Protection**: Writes to alias tags or cyclically overwritten consumed tags are denied to eliminate memory corruption hazards.
-* **External Access Enforcement**: Tags marked `ExternalAccess="None"` cannot be written to externally.
-* **Routine Restriction**: Edits are restricted to Relay Ladder Logic (`RLL`). Function Block Diagrams (`FBD`) and Sequential Function Charts (`SFC`) are locked out.
+### 3. Online Edit Availability
+
+The SDK read adapter cannot verify the metadata needed for automated edit safeguards, and a window match cannot establish which project or program a GUI command would affect. The edit endpoints therefore reject requests before sending a command.
 
 ### ⚡ 4. Studio 5000 v36+ IEC 61131-3 Modernization
 Starting in Studio 5000 v36 (v36, v37, v38, and v39), Rockwell standardized comparison instructions:
@@ -141,13 +123,13 @@ Studio5000-MCP/
 │       ├── help_index.py              # Zero-dependency local Studio 5000 Help indexer
 │       ├── csv_analyzer.py            # Studio 5000 Tag CSV & rack/slot I/O analyzer
 │       ├── pdf_analyzer.py            # Optional PyMuPDF engineering drawing tag extractor
-│       ├── win32_lifecycle.py         # Win32 WM_COMMAND driver (test/untest/assemble)
+│       ├── win32_lifecycle.py         # Read-only Logix Designer window detection
 │       ├── schemas/
 │       │   └── RSLogix5000_V35.xsd    # Bundled Rockwell L5X XML Schema
 │       └── adapters/
 │           ├── __init__.py
 │           ├── base.py                # Abstract PLCAdapter interface
-│           ├── logix_online.py        # Online Logix SDK & Win32 adapter
+│           ├── logix_online.py        # Read-only online Logix SDK adapter
 │           ├── logix_offline.py       # Offline .L5X parser, xref & NeutralText engine
 │           └── router.py              # State manager & dynamic adapter router
 └── tests/                             # Comprehensive Unit Test Suite
@@ -240,14 +222,14 @@ Configure via your IDE's MCP settings:
 | **`get_project_status`** | Universal | Returns execution mode (`ONLINE` vs `OFFLINE`), active path, and connection state. |
 | **`read_routine`** | Dual | Reads ladder rungs (from live controller scan in online mode; from XML in offline mode). |
 | **`read_tag`** | Dual | Reads tag values, data types, and accessibility properties. |
-| **`propose_edit`** | Online | Pushes staged ladder edits as pending changes via `AcceptEdits`. |
-| **`test_edits`** | Online | Switches live controller into Test Mode (Verb `32061`). |
-| **`untest_edits`** | Online | Reverts controller to original rungs (Verb `32062`). |
-| **`assemble_edits`** | Online | Permanently commits edits to controller. **Requires `confirmed=True`.** |
+| **`propose_edit`** | Online | Reports that automated staging is unavailable. |
+| **`test_edits`** | Online | Reports that automated testing is unavailable. |
+| **`untest_edits`** | Online | Reports that automated reversal is unavailable. |
+| **`assemble_edits`** | Online | Retains the explicit confirmation guard and reports that automated assembly is unavailable. |
 | **`parse_l5x`** | Offline | Extracts hardware tree, UDTs, controller tags, and routines from `.L5X`. |
 | **`translate_to_neutral_text`** | Offline | Converts XML rungs to compact NeutralText (saves up to 92% tokens). |
 | **`generate_l5x_import`** | Offline | Packages NeutralText into a strictly formatted `.L5X` for Studio 5000 import. |
-| **`build_aoi_l5x`** | Offline | Generates an Add-On Instruction `.L5X` file adhering 100% to Rockwell import schema. |
+| **`build_aoi_l5x`** | Offline | Generates an Add-On Instruction `.L5X` file with import envelope and syntax checks. |
 | **`build_udt_l5x`** | Offline | Generates a User-Defined DataType `.L5X` file supporting `BIT` overlay members. |
 | **`validate_l5x_file`** | Offline | Validates `.L5X` syntax, `Use="Target"`, IEC mnemonics, and optional V35 XSD schema. |
 | **`list_tags`** | Offline | Lists tags filtered by scope (`controller` or program) and/or `data_type`. |

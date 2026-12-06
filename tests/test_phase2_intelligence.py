@@ -40,6 +40,10 @@ def test_help_index_mock_directory(tmp_path):
     assert res["match_count"] == 1
     assert res["results"][0]["title"] == "Timer On Delay (TON)"
 
+    assert search_instruction_help("", category="bit", doc_root=str(help_root))["results"] == []
+    timer_topics = search_instruction_help("", category="timer", doc_root=str(help_root))
+    assert timer_topics["results"] == timer_topics["matches"] == res["results"]
+
     topic = get_instruction_help("TON", doc_root=str(help_root))
     assert topic["status"] == "success"
     assert "Counts time-base intervals when enabled." in topic["content"]

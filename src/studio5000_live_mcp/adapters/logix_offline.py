@@ -33,7 +33,6 @@ class LogixOfflineAdapter(PLCAdapter):
 
     def __init__(self, l5x_path: Optional[str] = None):
         self._l5x_path: Optional[str] = os.path.abspath(l5x_path) if l5x_path else None
-        self._cached_tree: Optional[ET.ElementTree] = None
         self._cached_root: Optional[ET.Element] = None
         self._cached_mtime_ns: Optional[int] = None
         self._xref_cache: Dict[Tuple[str, int], Dict[str, List[Dict[str, Any]]]] = {}
@@ -67,14 +66,22 @@ class LogixOfflineAdapter(PLCAdapter):
 
     def _load_tree(self, path: str) -> None:
         try:
-            self._cached_tree = ET.parse(path)
-            self._cached_root = self._cached_tree.getroot()
-            self._cached_mtime_ns = os.stat(path).st_mtime_ns
+            mtime_ns = os.stat(path).st_mtime_ns
+            root = self._parse_root(path)
         except ET.ParseError as e:
             raise PLCAdapterError(
                 f"Invalid XML syntax in L5X file '{path}': {e}",
                 remediation="Ensure file is an uncorrupted UTF-8 Rockwell Logix XML document."
             )
+        self._cached_root = root
+        self._cached_mtime_ns = mtime_ns
+
+    @staticmethod
+    def _parse_root(path: str) -> ET.Element:
+        root = ET.parse(path).getroot()
+        if root.tag != "RSLogix5000Content":
+            raise PLCAdapterError(f"Not a Rockwell L5X document: {path}")
+        return root
 
     @staticmethod
     def _get_description(elem: ET.Element) -> str:
@@ -108,7 +115,7 @@ class LogixOfflineAdapter(PLCAdapter):
             return self._external_root_cache[cache_key], abs_path, mtime_ns
 
         try:
-            root = ET.parse(abs_path).getroot()
+            root = self._parse_root(abs_path)
         except ET.ParseError as e:
             raise PLCAdapterError(f"Invalid XML syntax in L5X file '{abs_path}': {e}")
 
@@ -161,22 +168,7 @@ class LogixOfflineAdapter(PLCAdapter):
         Parses an .L5X XML file and extracts controller configuration, UDTs, tags,
         programs, routines, and I/O modules into structured JSON.
         """
-        target_path = file_path or self._l5x_path
-        if not target_path:
-            raise PLCAdapterError(
-                "No L5X file path specified and no active L5X project is loaded.",
-                remediation="Call parse_l5x with a valid file_path or call set_active_project first."
-            )
-
-        abs_path = os.path.abspath(target_path)
-        if not os.path.exists(abs_path):
-            raise PLCAdapterError(f"File not found: {abs_path}")
-
-        try:
-            tree = ET.parse(abs_path)
-            root = tree.getroot()
-        except Exception as e:
-            raise PLCAdapterError(f"Failed to parse L5X XML: {e}")
+        root, abs_path, _ = self._resolve_root(file_path)
 
         # 1. Controller Metadata
         target_name = root.attrib.get("TargetName", "")
@@ -384,7 +376,7 @@ class LogixOfflineAdapter(PLCAdapter):
         schema-compliant Rockwell .L5X file for error-free Studio 5000 import.
         """
         norm_type = target_type.strip().lower()
-        if "aoi" in norm_type or "addon" in norm_type or norm_type == "addoninstructiondefinition":
+        if norm_type in {"aoi", "addon", "addoninstructiondefinition"}:
             # Build AOI definition envelope
             xml_content = L5XBuilder.build_aoi_envelope(
                 controller_name=controller_name,
@@ -397,7 +389,7 @@ class LogixOfflineAdapter(PLCAdapter):
                 software_revision=software_revision
             )
             ret_target_type = "AddOnInstructionDefinition"
-        else:
+        elif norm_type == "routine":
             # Build Routine partial import envelope
             prog = program_name or "MainProgram"
             xml_content = L5XBuilder.build_partial_import_envelope(
@@ -409,6 +401,8 @@ class LogixOfflineAdapter(PLCAdapter):
                 software_revision=software_revision
             )
             ret_target_type = "Routine"
+        else:
+            raise L5XValidationError(f"Unsupported target_type '{target_type}'. Use Routine or AddOnInstructionDefinition.")
 
         result = {
             "status": "success",
@@ -433,13 +427,14 @@ class LogixOfflineAdapter(PLCAdapter):
 
     def read_routine(self, program_name: str, routine_name: str) -> Dict[str, Any]:
         """Extracts routine logic (RLL rungs or Structured Text ST lines) from the loaded offline .L5X file."""
-        if self._cached_root is None:
-            raise PLCAdapterError("No offline .L5X project loaded. Call set_active_project first.")
-
-        xpath = f".//Program[@Name='{program_name}']//Routine[@Name='{routine_name}']"
-        routine_elem = self._cached_root.find(xpath)
-        if routine_elem is None:
-            routine_elem = self._cached_root.find(f".//Routine[@Name='{routine_name}']")
+        root, path, _ = self._resolve_root()
+        routine_elem = next((
+            routine
+            for program in root.findall("./Controller/Programs/Program")
+            if program.get("Name", "").casefold() == program_name.casefold()
+            for routine in program.findall("./Routines/Routine")
+            if routine.get("Name", "").casefold() == routine_name.casefold()
+        ), None)
 
         if routine_elem is None:
             raise PLCAdapterError(
@@ -450,7 +445,7 @@ class LogixOfflineAdapter(PLCAdapter):
         body = self._extract_routine_body(routine_elem)
         return {
             "source": "offline_l5x",
-            "file": self._l5x_path,
+            "file": path,
             "program": program_name,
             "routine": routine_name,
             **body,
@@ -692,19 +687,21 @@ class LogixOfflineAdapter(PLCAdapter):
 
     def read_tag(self, tag_name: str, program_name: Optional[str] = None) -> Dict[str, Any]:
         """Extracts tag definition and initial data from the loaded offline .L5X file."""
-        if self._cached_root is None:
-            raise PLCAdapterError("No offline .L5X project loaded. Call set_active_project first.")
+        root, _, _ = self._resolve_root()
 
         if program_name:
-            tag_elem = self._cached_root.find(f".//Program[@Name='{program_name}']//Tag[@Name='{tag_name}']")
+            candidates = (
+                tag
+                for program in root.findall("./Controller/Programs/Program")
+                if program.get("Name", "").casefold() == program_name.casefold()
+                for tag in program.findall("./Tags/Tag")
+            )
             scope = program_name
         else:
-            tag_elem = self._cached_root.find(f".//Controller/Tags/Tag[@Name='{tag_name}']")
+            candidates = root.findall("./Controller/Tags/Tag")
             scope = "Controller"
 
-        if tag_elem is None:
-            tag_elem = self._cached_root.find(f".//Tag[@Name='{tag_name}']")
-            scope = "Global"
+        tag_elem = next((tag for tag in candidates if tag.get("Name", "").casefold() == tag_name.casefold()), None)
 
         if tag_elem is None:
             raise PLCAdapterError(

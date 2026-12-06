@@ -13,11 +13,14 @@ import re
 from typing import Dict, List, Optional, Set, Any
 
 try:
-    import fitz  # PyMuPDF
-    PYMUPDF_AVAILABLE = True
+    import pymupdf as fitz
 except ImportError:
-    fitz = None  # type: ignore[assignment]
-    PYMUPDF_AVAILABLE = False
+    try:
+        import fitz  # PyMuPDF 1.24 releases with the original module name
+    except ImportError:
+        fitz = None  # type: ignore[assignment]
+
+PYMUPDF_AVAILABLE = fitz is not None
 
 
 _EQUIPMENT_TAG_PATTERNS = [

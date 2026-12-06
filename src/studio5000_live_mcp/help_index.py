@@ -122,14 +122,6 @@ class Studio5000HelpIndex:
         q = query.strip().lower()
         cat_filter = category.strip().lower()
 
-        if not q:
-            return {
-                "status": "success",
-                "doc_root": self._resolved_root,
-                "total_indexed": len(entries),
-                "matches": entries[:max_results],
-            }
-
         mnemonic_paren = f"({q})"
         scored: List[tuple[int, Dict[str, str]]] = []
         for entry in entries:
@@ -138,6 +130,9 @@ class Studio5000HelpIndex:
             title_l = entry["title"].lower()
             summary_l = entry["summary"].lower()
             score = 0
+            if not q:
+                scored.append((0, entry))
+                continue
             if title_l == q or mnemonic_paren in title_l:
                 score += 100
             elif q in title_l:
@@ -147,10 +142,11 @@ class Studio5000HelpIndex:
             if score > 0:
                 scored.append((score, entry))
 
-        scored.sort(key=lambda x: (-x[0], len(x[1]["title"])))
+        if q:
+            scored.sort(key=lambda x: (-x[0], len(x[1]["title"])))
         top = [item for _, item in scored[:max_results]]
 
-        return {
+        response = {
             "status": "success",
             "doc_root": self._resolved_root,
             "query": query,
@@ -158,6 +154,9 @@ class Studio5000HelpIndex:
             "match_count": len(scored),
             "results": top,
         }
+        if not q:
+            response["matches"] = top
+        return response
 
     def get_topic(self, rel_path_or_query: str, max_chars: int = 6000) -> Dict[str, Any]:
         """Reads and extracts plain text from a Studio 5000 Help HTML topic."""

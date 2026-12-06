@@ -174,6 +174,38 @@ def test_offline_read_tag(sample_l5x_file):
     assert res["initial_value"] == "0"
 
 
+def test_offline_reads_use_current_file_and_exact_scope(tmp_path):
+    project = tmp_path / "scopes.L5X"
+    document = """<RSLogix5000Content><Controller>
+      <Tags><Tag Name="Status" DataType="BOOL"/></Tags>
+      <Programs><Program Name="ProgramA">
+        <Tags><Tag Name="Status" DataType="DINT"/></Tags>
+        <Routines><Routine Name="Logic" Type="RLL"/></Routines>
+      </Program></Programs>
+    </Controller></RSLogix5000Content>"""
+    project.write_text(document)
+    adapter = LogixOfflineAdapter(str(project))
+
+    assert adapter.read_tag("status")["data_type"] == "BOOL"
+    assert adapter.read_tag("status", "programa")["data_type"] == "DINT"
+    with pytest.raises(PLCAdapterError, match="not found"):
+        adapter.read_tag("Status", "ProgramB")
+    with pytest.raises(PLCAdapterError, match="not found"):
+        adapter.read_routine("ProgramB", "Logic")
+    assert adapter.read_routine("programa", "logic")["type"] == "RLL"
+
+    old_mtime = project.stat().st_mtime_ns
+    project.write_text(document.replace('DataType="BOOL"', 'DataType="REAL"'))
+    os.utime(project, ns=(old_mtime, old_mtime + 1_000_000_000))
+    assert adapter.read_tag("Status")["data_type"] == "REAL"
+
+
+def test_unknown_import_target_returns_validation_error():
+    adapter = LogixOfflineAdapter()
+    with pytest.raises(L5XValidationError, match="Unsupported target_type"):
+        adapter.generate_l5x_import("Program", "AuditProgram", ["NOP();"])
+
+
 def test_offline_adapter_rejects_online_operations():
     adapter = LogixOfflineAdapter()
     
